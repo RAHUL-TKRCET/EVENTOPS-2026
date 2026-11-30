@@ -128,7 +128,7 @@ class PublicEventRegistrationResponse(BaseModel):
     registrationId: str
     status: str
     createdAt: Optional[str] = None
-    emailStatus: Literal["sent", "pending", "unavailable"]
+    emailStatus: Literal["sent", "pending", "unavailable", "existing"]
     message: str
 
 
