@@ -85,7 +85,7 @@ def test_duplicate_email_is_rejected(client):
                "organizationName": "Example Institute"}
     first = client.post("/api/v1/auth/register", json=payload)
     second = client.post("/api/v1/auth/register", json=payload)
-    assert first.status_code == 201, first.text
+    assert first.status_code == 202, first.text
     assert second.status_code == 400
     assert "already exists" in second.json()["detail"].lower()
 
@@ -665,23 +665,37 @@ def _published_event_for_public_registration(client):
 def test_public_event_registration_creates_participant_and_membership_without_login(client, monkeypatch):
     event_id = _published_event_for_public_registration(client)
     delivered = []
+    issued = []
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+        lambda _email, _name, code, *_args: issued.append(code))
     monkeypatch.setattr(auth_module, "send_participant_credentials",
         lambda to_email, name, email, password, event_name, eid: delivered.append(
             {"to": to_email, "email": email, "password": password, "eventId": eid}
         ))
 
-    response = client.post("/api/v1/auth/public-event-registration", json={
-        "eventId": event_id, "name": "Public Participant",
-        "email": f"public-{uuid.uuid4().hex[:10]}@example.com",
+    email = f"public-{uuid.uuid4().hex[:10]}@example.com"
+    started = client.post("/api/v1/auth/public-event-registration", json={
+        "eventId": event_id, "name": "Public Participant", "email": email,
         "phone": "9999999999", "organizationOrSchool": "TKR College",
     })
-    assert response.status_code == 201, response.text
+    assert started.status_code == 202, started.text
+    assert len(issued) == 1 and issued[0].isdigit() and len(issued[0]) == 6
+    db = client.registration_test_session()
+    try:
+        assert db.query(User).filter(User.email == email).count() == 0
+        assert db.query(EventMember).filter(EventMember.event_id == event_id, EventMember.email == email).count() == 0
+    finally:
+        db.close()
+
+    response = client.post("/api/v1/auth/public-event-registration/verify", json={
+        "challengeId": started.json()["challengeId"], "eventId": event_id, "email": email, "code": issued[0],
+    })
+    assert response.status_code == 200, response.text
     body = response.json()
     assert body["eventId"] == event_id
     assert body["emailStatus"] == "sent"
     assert body["registrationId"]
-    assert len(delivered) == 1
-    assert delivered[0]["password"]
+    assert len(delivered) == 1 and delivered[0]["password"]
 
     db = client.registration_test_session()
     try:
@@ -704,7 +718,7 @@ def test_public_event_registration_rolls_back_when_email_delivery_is_unavailable
     event_id = _published_event_for_public_registration(client)
     def fail_delivery(*_args, **_kwargs):
         raise EmailDeliveryError("smtp not configured")
-    monkeypatch.setattr(auth_module, "send_participant_credentials", fail_delivery)
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp", fail_delivery)
     email = f"undelivered-{uuid.uuid4().hex[:10]}@example.com"
     response = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "Undelivered Participant", "email": email,
@@ -751,18 +765,29 @@ def test_public_event_registration_never_overwrites_existing_account(client, mon
     })
     assert existing.status_code == 201
     event_id = _published_event_for_public_registration(client)
-    called = []
-    monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args, **_kwargs: called.append(True))
-    response = client.post("/api/v1/auth/public-event-registration", json={
+    issued = []
+    credentials = []
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+        lambda _email, _name, code, *_args: issued.append(code))
+    monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args, **_kwargs: credentials.append(True))
+    started = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "Attempted Takeover", "email": user_email,
     })
-    assert response.status_code == 409
-    assert called == []
+    assert started.status_code == 202, started.text
+    assert len(issued) == 1
+    response = client.post("/api/v1/auth/public-event-registration/verify", json={
+        "challengeId": started.json()["challengeId"], "eventId": event_id, "email": user_email, "code": issued[0],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["emailStatus"] == "existing"
+    assert credentials == []
     db = client.registration_test_session()
     try:
         user = db.query(User).filter(User.email == user_email).one()
         assert user.name == "Existing Participant"
-        assert db.query(EventMember).filter(EventMember.event_id == event_id, EventMember.email == user_email).count() == 0
+        assert db.query(EventMember).filter(
+            EventMember.event_id == event_id, EventMember.email == user_email, EventMember.user_id == user.id
+        ).count() == 1
     finally:
         db.close()
 
@@ -770,7 +795,7 @@ def test_public_event_registration_never_overwrites_existing_account(client, mon
 def test_public_event_registration_rate_limits_repeated_attempts(client, monkeypatch):
     event_id = _published_event_for_public_registration(client)
     monkeypatch.setattr(settings, "PUBLIC_REGISTRATION_IP_LIMIT", 1)
-    monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp", lambda *_args, **_kwargs: None)
 
     first = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "First Public Participant",
