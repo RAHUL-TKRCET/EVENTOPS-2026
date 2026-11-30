@@ -243,14 +243,14 @@ export default function EventRegistrationPage() {
                 <Input label="Phone (optional)" type="tel" autoComplete="tel" value={phone} onChange={(event) => setPhone(event.target.value)} maxLength={50} />
                 <Input label="College / organization (optional)" type="text" autoComplete="organization" value={organizationOrSchool} onChange={(event) => setOrganizationOrSchool(event.target.value)} maxLength={100} />
                 <Button type="submit" variant="primary" disabled={busy} isLoading={busy}>
-                  {busy ? "Registering and sending login details…" : "Register for this event"}
+                  {busy ? "Sending verification code…" : "Register for this event"}
                   <ArrowRight className="ml-2 h-4 w-4" />
                 </Button>
               </form>
             )}
             {showExistingLogin && <Button type="button" variant="outline" onClick={() => router.push(`/participant/login?eventId=${encodeURIComponent(eventId)}&email=${encodeURIComponent(email.trim().toLowerCase())}`)}>Sign in to existing participant account <ArrowRight className="ml-2 h-4 w-4" /></Button>}
             <div className="border-t border-slate-800 pt-4"><Button type="button" variant="outline" onClick={() => router.push(`/events/portal?eventId=${encodeURIComponent(eventId)}`)}><ArrowLeft className="mr-2 h-4 w-4" />Event portal</Button></div>
-            <p className="text-xs leading-5 text-slate-500">Your credentials are generated securely by the system. Staff assignment and team creation are separate workflows. Existing accounts are never silently overwritten or given a different role.</p>
+            <p className="text-xs leading-5 text-slate-500">Email ownership is verified before account or membership changes. Existing participant passwords and profiles are preserved; privileged roles cannot be linked through public registration.</p>
           </section>
         )}
       </div>

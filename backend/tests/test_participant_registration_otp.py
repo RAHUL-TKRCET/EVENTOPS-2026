@@ -92,6 +92,7 @@ def test_new_participant_is_created_only_after_correct_otp(registration_env):
     completed = verify(client, challenge, email, sent["codes"][0])
     assert completed.status_code == 200, completed.text
     assert completed.json()["emailStatus"] == "sent"
+    assert verify(client, challenge, email, sent["codes"][0]).status_code == 400
     assert len(sent["credentials"]) == 1
     db = Session()
     try:
@@ -190,5 +191,29 @@ def test_privileged_account_is_never_downgraded_or_linked(registration_env):
         user = db.query(User).filter(User.email == email).one()
         assert user.role == "ORGANIZATION_ADMIN" and user.password_hash == password_hash
         assert db.query(EventMember).filter_by(event_id="evt-otp", email=email).count() == 0
+    finally:
+        db.close()
+
+
+def test_credential_email_failure_rolls_back_new_identity_and_keeps_code_retryable(registration_env, monkeypatch):
+    client, Session, engine, sent = registration_env
+    seed_event(Session)
+    email = "credential.failure@example.com"
+    challenge = start(client, email)
+
+    def fail_credentials(*_args, **_kwargs):
+        from app.core.email import EmailDeliveryError
+        raise EmailDeliveryError("credential delivery unavailable")
+
+    monkeypatch.setattr(auth_module, "send_participant_credentials", fail_credentials)
+    response = verify(client, challenge, email, sent["codes"][-1])
+    assert response.status_code == 503
+
+    db = Session()
+    try:
+        assert db.query(User).filter(User.email == email).count() == 0
+        assert db.query(EventMember).filter_by(event_id="evt-otp", email=email).count() == 0
+        record = db.query(ParticipantRegistrationChallenge).filter_by(id=challenge["challengeId"]).one()
+        assert record.consumed_at is None
     finally:
         db.close()

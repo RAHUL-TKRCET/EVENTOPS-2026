@@ -801,7 +801,7 @@ def test_public_event_registration_rate_limits_repeated_attempts(client, monkeyp
         "eventId": event_id, "name": "First Public Participant",
         "email": f"first-{uuid.uuid4().hex[:10]}@example.com",
     })
-    assert first.status_code == 201, first.text
+    assert first.status_code == 202, first.text
 
     second = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "Second Public Participant",
