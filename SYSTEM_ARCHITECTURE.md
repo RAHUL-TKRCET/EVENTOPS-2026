@@ -378,3 +378,17 @@ After authentication, the participant workspace loads the authenticated User's p
 ### 9.5 Required architecture acceptance
 
 Verify same-user multi-event enrollment, second-device ownership proof, same-event duplicate handling, privileged-role preservation, cross-event denial, participant-owned dashboard data, email failure/retry, and concurrent idempotency. Record CI, deployment, and live acceptance separately; this logical design is not implementation evidence.
+
+
+## Participant identity reuse and six-digit email verification — implementation checkpoint (2026-11-30)
+
+- Identity model: one platform `User` may hold multiple event-scoped `EventMember` records. A participant session identifies the User; each event API still requires an active membership and endpoint-specific authorization.
+- Unauthenticated public event registration now begins with a six-digit email OTP for every submitted email. The response is intentionally generic so the public endpoint does not reveal whether an account exists.
+- No User or EventMember is created or linked until the OTP is verified. The raw code is never stored; the backend stores an HMAC-SHA256 digest keyed with the server secret.
+- Default controls: 10-minute expiry, five failed attempts per challenge, 60-second resend cooldown, maximum three verification requests per email per hour, plus the existing IP throttle.
+- Existing PARTICIPANT account: after proof, link/create only the selected event membership to the same User. Preserve the existing profile, password, global role and other memberships. If an unlinked participant roster row exists for the event, attach it only after proof.
+- New email: after proof, create a PARTICIPANT User and EventMember, then send temporary login credentials. SMTP failure must not be represented as successful registration.
+- Existing non-PARTICIPANT global roles fail closed in this implementation; public registration does not change or downgrade privileged accounts. A broader multi-role policy requires an explicit product decision.
+- Challenge storage: `participant_registration_challenges` is represented in the backend SQLAlchemy model and bootstrap `backend/src/database/schema.sql`; the Supabase migration `supabase/migrations/20261130130000_create_participant_registration_challenges.sql` enables RLS and revokes access from `anon` and `authenticated`. The migration has **not** been applied to any database.
+- PR #62 remains draft/open/unmerged/undeployed. Backend Registration Tests run #46384342361 and GitHub Pages static export run #46384342309 passed on implementation head `9b7fa22269d724e08946e11f987d1fc718e835ff`. These are CI/build results, not live SMTP, staging migration, browser acceptance or production deployment.
+- Remaining acceptance: apply the migration in a controlled staging environment, verify real SMTP delivery with an approved test mailbox, exercise fresh-device Event A → Event B linking, duplicate/retry/concurrency paths, existing password/role preservation, expired/locked/replayed codes, and verify dashboard membership restoration. Do not apply the migration or deploy to production from this checkpoint.
