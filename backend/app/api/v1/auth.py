@@ -1,5 +1,6 @@
 import uuid
 import hashlib
+import hmac
 from datetime import datetime, timedelta, timezone
 import secrets
 from typing import List
@@ -8,10 +9,10 @@ from sqlalchemy.orm import Session
 from sqlalchemy.exc import IntegrityError
 from app.core.config import settings
 from app.core.database import get_db
-from app.core.email import EmailDeliveryError, send_participant_credentials
+from app.core.email import EmailDeliveryError, send_participant_credentials, send_participant_registration_otp
 from app.core.security import verify_password, get_password_hash, create_access_token, create_refresh_token
-from app.models.entities import User, OrganizationMembership, Organization, Event, EventMember, AuditLog
-from app.schemas.auth import LoginRequest, EventLoginRequest, RegisterRequest, TokenResponse, UserResponse, RoleSwitchRequest, RoleSwitchResponse, VerifyInviteRequest, VerifyInviteResponse, EventRegistrationRequest, EventRegistrationStatusResponse, EventRegistrationResult, EventRegistrationSummary, ProfileUpdateRequest, PublicEventRegistrationRequest, PublicEventRegistrationResponse
+from app.models.entities import User, OrganizationMembership, Organization, Event, EventMember, AuditLog, ParticipantRegistrationChallenge
+from app.schemas.auth import LoginRequest, EventLoginRequest, RegisterRequest, TokenResponse, UserResponse, RoleSwitchRequest, RoleSwitchResponse, VerifyInviteRequest, VerifyInviteResponse, EventRegistrationRequest, EventRegistrationStatusResponse, EventRegistrationResult, EventRegistrationSummary, ProfileUpdateRequest, PublicEventRegistrationRequest, PublicEventRegistrationResponse, PublicEventRegistrationStartResponse, PublicEventRegistrationVerifyRequest
 from app.schemas.errors import PUBLIC_REGISTRATION_ERROR_CODES
 from app.api.deps import get_current_user, require_roles
 
@@ -170,156 +171,240 @@ def _registration_summary(member: EventMember, event: Event) -> EventRegistratio
     )
 
 
-@router.post("/public-event-registration", response_model=PublicEventRegistrationResponse, status_code=status.HTTP_201_CREATED)
-def public_event_registration(
-    payload: PublicEventRegistrationRequest,
-    request: Request,
-    db: Session = Depends(get_db),
-):
-    """Register a participant without requiring a prior account or login.
+def _participant_registration_otp_hash(challenge_id: str, email: str, event_id: str, code: str) -> str:
+    message = f"{challenge_id}:{email}:{event_id}:{code}".encode("utf-8")
+    return hmac.new(settings.JWT_SECRET.encode("utf-8"), message, hashlib.sha256).hexdigest()
 
-    Rate-limit public registration attempts using existing append-only audit rows;
-    send temporary credentials only through configured SMTP. If SMTP is not
-    available, roll back the new user and membership and never report success.
-    """
-    email = str(payload.email).strip().lower()
-    name = payload.name.strip()
-    event = db.query(Event).filter(Event.id == payload.eventId).with_for_update().first()
-    if not event:
-        raise HTTPException(status_code=404, detail=_public_registration_error("EVENT_NOT_FOUND"))
 
-    # Do not trust arbitrary X-Forwarded-For headers here; use the address
-    # provided by the ASGI server. Hash the email for per-address throttling so
-    # attempts are rate-limited without keeping a copy of submitted email data.
-    client_ip = request.client.host if request.client else "unknown"
-    email_digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
-    ip_window = max(1, settings.PUBLIC_REGISTRATION_IP_WINDOW_MINUTES)
-    email_window = max(1, settings.PUBLIC_REGISTRATION_EMAIL_WINDOW_MINUTES)
-    ip_limit = max(1, settings.PUBLIC_REGISTRATION_IP_LIMIT)
-    email_limit = max(1, settings.PUBLIC_REGISTRATION_EMAIL_LIMIT)
-    now = datetime.now(timezone.utc)
-
-    ip_cutoff = now - timedelta(minutes=ip_window)
-    ip_attempts = db.query(AuditLog).filter(
-        AuditLog.action == "PUBLIC_REGISTRATION_ATTEMPT",
-        AuditLog.ip_address == client_ip,
-        AuditLog.created_at >= ip_cutoff,
-    ).count()
-    if ip_attempts >= ip_limit:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many registration attempts from this connection. Wait a while before trying again.",
-            headers={"Retry-After": str(ip_window * 60)},
-        )
-
-    email_cutoff = now - timedelta(minutes=email_window)
-    email_attempts = db.query(AuditLog).filter(
-        AuditLog.action == "PUBLIC_REGISTRATION_ATTEMPT",
-        AuditLog.resource_id == email_digest,
-        AuditLog.created_at >= email_cutoff,
-    ).count()
-    if email_attempts >= email_limit:
-        raise HTTPException(
-            status_code=429,
-            detail="Too many registration attempts were made for these details. Wait a while before trying again.",
-            headers={"Retry-After": str(email_window * 60)},
-        )
-
-    db.add(AuditLog(
-        organization_id=event.organization_id,
-        event_id=event.id,
-        user_id=None,
-        user_role="ANONYMOUS",
-        action="PUBLIC_REGISTRATION_ATTEMPT",
-        resource_type="PublicEventRegistration",
-        resource_id=email_digest,
-        ip_address=client_ip,
-        metadata_json={"source": "public-event-registration", "emailHash": email_digest},
-    ))
-    # Persist the attempt separately so provider failures and business-rule
-    # rejection do not reset the throttle counter.
-    db.commit()
-
+def _registration_deadline(event: Event, now: datetime) -> None:
     if (event.status or "").strip().upper() != "PUBLISHED":
         raise HTTPException(status_code=409, detail=_public_registration_error("EVENT_NOT_PUBLISHED"))
-
     deadline = event.registration_deadline
     if deadline and deadline.tzinfo is None:
         deadline = deadline.replace(tzinfo=timezone.utc)
     if not deadline or deadline <= now:
-        raise HTTPException(status_code=409, detail=_public_registration_error("REGISTRATION_DEADLINE_UNAVAILABLE" if not deadline else "REGISTRATION_CLOSED"))
+        code = "REGISTRATION_DEADLINE_UNAVAILABLE" if not deadline else "REGISTRATION_CLOSED"
+        raise HTTPException(status_code=409, detail=_public_registration_error(code))
 
-    existing_user = db.query(User).filter(User.email.ilike(email)).first()
-    if existing_user:
-        # Do not silently take over an identity or rotate credentials based only
-        # on a user-submitted email address. This also avoids role downgrades.
-        raise HTTPException(
-            status_code=409,
-            detail=_public_registration_error("PARTICIPANT_ACCOUNT_EXISTS"),
-        )
 
-    existing_member = db.query(EventMember).filter(
-        EventMember.event_id == event.id,
-        EventMember.email.ilike(email),
-        EventMember.role == "PARTICIPANT",
-    ).first()
-    if existing_member:
-        raise HTTPException(
-            status_code=409,
-            detail=_public_registration_error("PARTICIPANT_ALREADY_REGISTERED"),
-        )
+@router.post("/public-event-registration", response_model=PublicEventRegistrationStartResponse, status_code=status.HTTP_202_ACCEPTED)
+def public_event_registration(payload: PublicEventRegistrationRequest, request: Request, db: Session = Depends(get_db)):
+    """Start uniform email verification; no account or membership changes before OTP proof."""
+    email = str(payload.email).strip().lower()
+    event = db.query(Event).filter(Event.id == payload.eventId).with_for_update().first()
+    if not event:
+        raise HTTPException(status_code=404, detail=_public_registration_error("EVENT_NOT_FOUND"))
 
-    temporary_password = secrets.token_urlsafe(15)
-    user = User(
-        id=f"usr-{uuid.uuid4().hex[:12]}",
-        name=name,
-        email=email,
-        password_hash=get_password_hash(temporary_password),
-        phone=payload.phone.strip() if payload.phone else None,
-        role="PARTICIPANT",
-        organization_id=None,
+    client_ip = request.client.host if request.client else "unknown"
+    email_digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    now = datetime.now(timezone.utc)
+    ip_window = max(1, settings.PUBLIC_REGISTRATION_IP_WINDOW_MINUTES)
+    email_window = max(1, settings.PUBLIC_REGISTRATION_EMAIL_WINDOW_MINUTES)
+    ip_attempts = db.query(AuditLog).filter(
+        AuditLog.action == "PUBLIC_REGISTRATION_ATTEMPT",
+        AuditLog.ip_address == client_ip,
+        AuditLog.created_at >= now - timedelta(minutes=ip_window),
+    ).count()
+    if ip_attempts >= max(1, settings.PUBLIC_REGISTRATION_IP_LIMIT):
+        raise HTTPException(status_code=429, detail="Too many registration attempts from this connection. Wait before trying again.",
+                            headers={"Retry-After": str(ip_window * 60)})
+    email_attempts = db.query(AuditLog).filter(
+        AuditLog.action == "PUBLIC_REGISTRATION_ATTEMPT",
+        AuditLog.resource_id == email_digest,
+        AuditLog.created_at >= now - timedelta(minutes=email_window),
+    ).count()
+    if email_attempts >= max(1, settings.PUBLIC_REGISTRATION_EMAIL_LIMIT):
+        raise HTTPException(status_code=429, detail="Too many registration attempts were made for these details. Wait before trying again.",
+                            headers={"Retry-After": str(email_window * 60)})
+
+    db.add(AuditLog(
+        organization_id=event.organization_id, event_id=event.id, user_id=None, user_role="ANONYMOUS",
+        action="PUBLIC_REGISTRATION_ATTEMPT", resource_type="PublicEventRegistration",
+        resource_id=email_digest, ip_address=client_ip,
+        metadata_json={"source": "public-event-registration", "emailHash": email_digest},
+    ))
+    db.commit()
+    _registration_deadline(event, now)
+
+    recent_challenges = db.query(ParticipantRegistrationChallenge).filter(
+        ParticipantRegistrationChallenge.email == email,
+        ParticipantRegistrationChallenge.created_at >= now - timedelta(minutes=email_window),
+    ).count()
+    if recent_challenges >= max(1, settings.PUBLIC_REGISTRATION_EMAIL_LIMIT):
+        raise HTTPException(status_code=429, detail="Too many verification messages were requested. Wait before trying again.",
+                            headers={"Retry-After": str(email_window * 60)})
+
+    latest = db.query(ParticipantRegistrationChallenge).filter(
+        ParticipantRegistrationChallenge.event_id == event.id,
+        ParticipantRegistrationChallenge.email == email,
+        ParticipantRegistrationChallenge.consumed_at.is_(None),
+    ).order_by(ParticipantRegistrationChallenge.created_at.desc()).with_for_update().first()
+    cooldown = max(1, settings.PARTICIPANT_REGISTRATION_OTP_RESEND_SECONDS)
+    if latest and latest.last_sent_at:
+        last_sent = latest.last_sent_at
+        if last_sent.tzinfo is None:
+            last_sent = last_sent.replace(tzinfo=timezone.utc)
+        elapsed = (now - last_sent).total_seconds()
+        if elapsed < cooldown:
+            raise HTTPException(status_code=429, detail="A verification code was sent recently. Wait before requesting another.",
+                                headers={"Retry-After": str(max(1, int(cooldown - elapsed)))})
+        latest.consumed_at = now
+
+    challenge_id = f"otp-{uuid.uuid4().hex}"
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    ttl_minutes = max(1, settings.PARTICIPANT_REGISTRATION_OTP_TTL_MINUTES)
+    challenge = ParticipantRegistrationChallenge(
+        id=challenge_id, event_id=event.id, email=email,
+        code_hash=_participant_registration_otp_hash(challenge_id, email, event.id, code),
+        name=payload.name.strip(), phone=payload.phone.strip() if payload.phone else None,
+        organization_or_school=payload.organizationOrSchool.strip() if payload.organizationOrSchool else None,
+        request_ip=client_ip, attempts=0, created_at=now, last_sent_at=now,
+        expires_at=now + timedelta(minutes=ttl_minutes),
     )
-    member = EventMember(
-        id=f"mem-{uuid.uuid4().hex[:12]}",
-        event_id=event.id,
-        user_id=user.id,
-        name=name,
-        email=email,
-        role="PARTICIPANT",
-        phone=payload.phone.strip() if payload.phone else None,
-        zone_or_dept=payload.organizationOrSchool.strip() if payload.organizationOrSchool else None,
-        status="ACTIVE",
-        added_by=None,
-    )
-
-    db.add(user)
+    db.add(challenge)
     try:
-        # Persist the parent user before inserting the event_members row.
-        # PostgreSQL enforces event_members.user_id -> users.id, and the
-        # models intentionally do not declare a SQLAlchemy relationship that
-        # would provide this dependency ordering automatically.
         db.flush()
-        db.add(member)
-        db.flush()
-        send_participant_credentials(email, name, email, temporary_password, event.name, event.id)
+        send_participant_registration_otp(email, payload.name.strip(), code, event.name, event.id, ttl_minutes)
         db.add(AuditLog(
-            organization_id=event.organization_id,
-            event_id=event.id,
-            user_id=user.id,
-            user_role="PARTICIPANT",
-            action="PUBLIC_PARTICIPANT_REGISTERED",
-            resource_type="EventMember",
-            resource_id=member.id,
-            metadata_json={"source": "public-event-registration", "emailDelivery": "accepted"},
+            organization_id=event.organization_id, event_id=event.id, user_id=None, user_role="ANONYMOUS",
+            action="PUBLIC_REGISTRATION_OTP_SENT", resource_type="ParticipantRegistrationChallenge",
+            resource_id=challenge.id, ip_address=client_ip,
+            metadata_json={"emailHash": email_digest, "delivery": "accepted"},
+        ))
+        db.commit()
+    except EmailDeliveryError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail=_public_registration_error("EMAIL_DELIVERY_UNAVAILABLE")) from exc
+    except Exception:
+        db.rollback()
+        raise
+
+    return PublicEventRegistrationStartResponse(
+        challengeId=challenge.id, expiresInSeconds=ttl_minutes * 60,
+        message="If this email can be used for event registration, a six-digit verification code has been sent.",
+    )
+
+
+@router.post("/public-event-registration/verify", response_model=PublicEventRegistrationResponse)
+def verify_public_event_registration(payload: PublicEventRegistrationVerifyRequest, db: Session = Depends(get_db)):
+    """Consume one OTP and create or link one event membership to the verified identity."""
+    email = str(payload.email).strip().lower()
+    now = datetime.now(timezone.utc)
+    challenge = db.query(ParticipantRegistrationChallenge).filter(
+        ParticipantRegistrationChallenge.id == payload.challengeId,
+        ParticipantRegistrationChallenge.event_id == payload.eventId,
+        ParticipantRegistrationChallenge.email == email,
+    ).with_for_update().first()
+    if not challenge or challenge.consumed_at is not None:
+        raise HTTPException(status_code=400, detail=_public_registration_error("VERIFICATION_CODE_INVALID"))
+
+    expires_at = challenge.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail=_public_registration_error("VERIFICATION_CODE_EXPIRED"))
+
+    max_attempts = max(1, settings.PARTICIPANT_REGISTRATION_OTP_MAX_ATTEMPTS)
+    if challenge.attempts >= max_attempts:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=429, detail=_public_registration_error("VERIFICATION_CODE_LOCKED"))
+    expected = _participant_registration_otp_hash(challenge.id, email, challenge.event_id, payload.code)
+    if not hmac.compare_digest(challenge.code_hash, expected):
+        challenge.attempts += 1
+        locked = challenge.attempts >= max_attempts
+        if locked:
+            challenge.consumed_at = now
+        db.commit()
+        if locked:
+            raise HTTPException(status_code=429, detail=_public_registration_error("VERIFICATION_CODE_LOCKED"))
+        raise HTTPException(status_code=400, detail=_public_registration_error("VERIFICATION_CODE_INVALID"))
+
+    event = db.query(Event).filter(Event.id == challenge.event_id).with_for_update().first()
+    if not event:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=404, detail=_public_registration_error("EVENT_NOT_FOUND"))
+    try:
+        _registration_deadline(event, now)
+    except HTTPException:
+        challenge.consumed_at = now
+        db.commit()
+        raise
+
+    existing_user = db.query(User).filter(User.email.ilike(email)).with_for_update().first()
+    if existing_user and existing_user.role != "PARTICIPANT":
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=409, detail=_public_registration_error("ACCOUNT_NOT_ELIGIBLE"))
+
+    member = None
+    if existing_user:
+        member = db.query(EventMember).filter(
+            EventMember.event_id == event.id, EventMember.user_id == existing_user.id,
+            EventMember.role == "PARTICIPANT",
+        ).with_for_update().first()
+    if member is None:
+        member = db.query(EventMember).filter(
+            EventMember.event_id == event.id, EventMember.email.ilike(email),
+        ).with_for_update().first()
+
+    if member and (member.role != "PARTICIPANT" or (member.status or "").upper() != "ACTIVE"):
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=409, detail=_public_registration_error("REGISTRATION_CONFLICT"))
+    if member and member.user_id and (not existing_user or member.user_id != existing_user.id):
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=409, detail=_public_registration_error("REGISTRATION_CONFLICT"))
+
+    is_new_user = existing_user is None
+    user = existing_user
+    temporary_password = None
+    if is_new_user:
+        temporary_password = secrets.token_urlsafe(18)
+        user = User(
+            id=f"usr-{uuid.uuid4().hex[:12]}", name=challenge.name, email=email,
+            password_hash=get_password_hash(temporary_password), phone=challenge.phone,
+            role="PARTICIPANT", organization_id=None,
+        )
+        db.add(user)
+        try:
+            db.flush()
+        except IntegrityError as exc:
+            db.rollback()
+            raise HTTPException(status_code=409, detail=_public_registration_error("REGISTRATION_CONFLICT")) from exc
+
+    if member:
+        if member.user_id is None:
+            member.user_id = user.id
+    else:
+        member = EventMember(
+            id=f"mem-{uuid.uuid4().hex[:12]}", event_id=event.id, user_id=user.id,
+            name=challenge.name, email=email, role="PARTICIPANT", phone=challenge.phone,
+            zone_or_dept=challenge.organization_or_school, status="ACTIVE", added_by=None,
+        )
+        db.add(member)
+
+    try:
+        db.flush()
+        if is_new_user:
+            send_participant_credentials(email, challenge.name, email, temporary_password, event.name, event.id)
+        challenge.consumed_at = now
+        db.add(AuditLog(
+            organization_id=event.organization_id, event_id=event.id, user_id=user.id, user_role="PARTICIPANT",
+            action="PUBLIC_PARTICIPANT_REGISTERED" if is_new_user else "PUBLIC_PARTICIPANT_LINKED",
+            resource_type="EventMember", resource_id=member.id,
+            metadata_json={"source": "public-event-registration-otp", "emailVerification": "accepted",
+                           "emailDelivery": "accepted" if is_new_user else "not-required"},
         ))
         db.commit()
         db.refresh(member)
     except EmailDeliveryError as exc:
         db.rollback()
-        raise HTTPException(
-            status_code=503,
-            detail=_public_registration_error("EMAIL_DELIVERY_UNAVAILABLE"),
-        ) from exc
+        raise HTTPException(status_code=503, detail=_public_registration_error("EMAIL_DELIVERY_UNAVAILABLE")) from exc
     except IntegrityError as exc:
         db.rollback()
         raise HTTPException(status_code=409, detail=_public_registration_error("REGISTRATION_CONFLICT")) from exc
@@ -328,13 +413,12 @@ def public_event_registration(
         raise
 
     return PublicEventRegistrationResponse(
-        eventId=event.id,
-        eventName=event.name,
-        registrationId=member.id,
-        status=member.status or "ACTIVE",
-        createdAt=member.created_at.isoformat() if member.created_at else None,
-        emailStatus="sent",
-        message="Registration completed. Login details were accepted by the configured email provider.",
+        eventId=event.id, eventName=event.name, registrationId=member.id,
+        status=member.status or "ACTIVE", createdAt=member.created_at.isoformat() if member.created_at else None,
+        emailStatus="sent" if is_new_user else "existing",
+        message=("Registration completed. Login details were accepted by the configured email provider."
+                 if is_new_user else
+                 "Your existing participant account was linked to this event. Your password and account details were not changed."),
     )
 
 

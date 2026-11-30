@@ -122,6 +122,28 @@ class EventMember(Base):
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
+class ParticipantRegistrationChallenge(Base):
+    __tablename__ = "participant_registration_challenges"
+
+    id = Column(String(64), primary_key=True)
+    event_id = Column(String(64), ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True)
+    email = Column(String(255), nullable=False, index=True)
+    code_hash = Column(String(64), nullable=False)
+    name = Column(String(255), nullable=False)
+    phone = Column(String(50), nullable=True)
+    organization_or_school = Column(String(100), nullable=True)
+    request_ip = Column(String(45), nullable=True)
+    attempts = Column(Integer, nullable=False, default=0)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    last_sent_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+    expires_at = Column(DateTime(timezone=True), nullable=False)
+    consumed_at = Column(DateTime(timezone=True), nullable=True)
+
+    __table_args__ = (
+        Index("ix_participant_reg_challenge_lookup", "event_id", "email", "created_at"),
+    )
+
+
 class Round(Base):
     __tablename__ = "rounds"
 

@@ -9,4 +9,8 @@ PUBLIC_REGISTRATION_ERROR_CODES = {
     "PARTICIPANT_ALREADY_REGISTERED": "These details already have a participant registration for this event. Sign in or contact the organizer if you need help.",
     "REGISTRATION_CONFLICT": "We could not complete registration because of a data conflict. Please retry once; contact the organizer if it continues.",
     "EMAIL_DELIVERY_UNAVAILABLE": "Registration was not completed because participant email delivery is unavailable. Please retry later or contact the organizer.",
+    "VERIFICATION_CODE_INVALID": "The verification code is invalid or has already been used.",
+    "VERIFICATION_CODE_EXPIRED": "The verification code has expired. Request a new code.",
+    "VERIFICATION_CODE_LOCKED": "Too many incorrect codes were entered. Request a new code.",
+    "ACCOUNT_NOT_ELIGIBLE": "This account cannot be linked through participant registration. Contact the event organizer if you need help.",
 }
