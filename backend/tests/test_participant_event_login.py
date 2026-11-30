@@ -105,6 +105,13 @@ def test_participant_event_login_requires_matching_active_membership():
         other_event = client.get(f"/api/v1/events/{other_event_id}", headers=headers)
         assert other_event.status_code == 403, other_event.text
 
+        # Membership grants event context, not access to staff-only member
+        # directories or operational team lists.
+        member_directory = client.get(f"/api/v1/events/{event_id}/members", headers=headers)
+        assert member_directory.status_code == 403, member_directory.text
+        team_directory = client.get(f"/api/v1/teams?eventId={event_id}", headers=headers)
+        assert team_directory.status_code == 403, team_directory.text
+
         denied = client.post("/api/v1/auth/event-login", json={
             "eventId": other_event_id,
             "email": email,
