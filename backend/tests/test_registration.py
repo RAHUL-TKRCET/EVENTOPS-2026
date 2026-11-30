@@ -521,22 +521,44 @@ def test_event_registration_rejects_unpublished_or_closed_event(client):
     assert "deadline" in closed.json()["detail"].lower()
 
 
-def test_event_registration_scope_does_not_allow_cross_event_from_scoped_token(client):
-    _, token, _, event_a = _create_participant_and_event(client)
-    _, _, _, event_b = _create_participant_and_event(client)
-    scoped = client.post(
-        "/api/v1/auth/event-registration",
-        json={"eventId": event_a},
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    assert scoped.status_code == 201, scoped.text
-    scoped_token = scoped.json()["session"]["accessToken"]
-    denied = client.post(
-        "/api/v1/auth/event-registration",
-        json={"eventId": event_b},
-        headers={"Authorization": f"Bearer {scoped_token}"},
-    )
-    assert denied.status_code == 403
+def test_participant_can_register_for_multiple_events_with_one_identity(client):
+    email, token, user_id, event_a = _create_participant_and_event(client)
+    now = datetime.now(timezone.utc)
+    event_b = f"evt-{uuid.uuid4().hex[:10]}"
+    db = client.registration_test_session()
+    try:
+        db.add(Event(
+            id=event_b, name="Second Enrollment Event", type="HACKATHON",
+            status="PUBLISHED", start_date=now + timedelta(days=2),
+            end_date=now + timedelta(days=3),
+            registration_deadline=now + timedelta(days=1),
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    first = client.post("/api/v1/auth/event-registration", json={"eventId": event_a}, headers=headers)
+    second = client.post("/api/v1/auth/event-registration", json={"eventId": event_b}, headers=headers)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["session"]["user"]["id"] == user_id
+    assert second.json()["session"]["user"]["id"] == user_id
+    # The participant session stays account-wide, so a fresh dashboard load can
+    # retrieve both persisted memberships rather than only the last event.
+    dashboard_token = second.json()["session"]["accessToken"]
+    listed = client.get("/api/v1/auth/event-registrations", headers={"Authorization": f"Bearer {dashboard_token}"})
+    assert listed.status_code == 200, listed.text
+    assert {row["eventId"] for row in listed.json()} == {event_a, event_b}
+    db = client.registration_test_session()
+    try:
+        assert db.query(User).filter(User.id == user_id).one().email == email
+        assert db.query(EventMember).filter(
+            EventMember.user_id == user_id,
+            EventMember.role == "PARTICIPANT",
+        ).count() == 2
+    finally:
+        db.close()
 
 
 def test_event_registration_status_and_list_only_show_own_memberships(client):
@@ -559,8 +581,9 @@ def test_event_registration_status_and_list_only_show_own_memberships(client):
     assert status_after.json()["registered"] is True
     assert status_after.json()["registrationId"] == created.json()["registrationId"]
     other_status = client.get(f"/api/v1/auth/event-registration/{event_b}", headers=scoped_headers)
-    assert other_status.status_code == 403
-    listed = client.get("/api/v1/auth/event-registrations", headers=headers)
+    assert other_status.status_code == 200
+    assert other_status.json()["registered"] is False
+    listed = client.get("/api/v1/auth/event-registrations", headers=scoped_headers)
     assert listed.status_code == 200
     assert [row["eventId"] for row in listed.json()] == [event_a]
 
@@ -575,12 +598,14 @@ def test_event_registration_rejects_cross_event_context_when_existing_member_tok
     )
     assert created.status_code == 201, created.text
     scoped_token = created.json()["session"]["accessToken"]
-    # A scoped session may not inspect or enroll against a different event ID.
+    # Participant sessions represent the platform identity. The API still
+    # returns no enrollment for an event the user has not joined.
     response = client.get(
         f"/api/v1/auth/event-registration/{event_b}",
         headers={"Authorization": f"Bearer {scoped_token}"},
     )
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.json()["registered"] is False
 
 def test_event_registration_status_does_not_leak_another_participants_record(client):
     _, token_a, _, event_id = _create_participant_and_event(client)
