@@ -337,5 +337,5 @@ Before coding, inspect the live repository's User/EventMember models, migrations
 - A valid code is required before creating a new participant User or linking an existing User to the selected EventMember. Email equality alone is never proof.
 - Defaults: HMAC-SHA256 code digest (no raw OTP persistence), 10-minute expiry, five attempts, 60-second resend cooldown, three requests per email per hour, and the existing IP throttle.
 - Existing PARTICIPANT identity is reused; password, profile, global role and other event memberships remain unchanged. New users are created only after verification. Existing non-PARTICIPANT roles fail closed and are not modified.
-- The public registration UI now contains the OTP step. Backend CI and static export passed on PR #62 implementation head `9b7fa22269d724e08946e11f987d1fc718e835ff` (runs #46384342361 and #46384342309). PR #62 remains draft/open/unmerged/undeployed.
+- The public registration UI now contains the OTP step. Backend CI and static export passed on PR #62 implementation head `9c0651c7b048e03ac6e1e4041947ff4690accd9d` (runs #46385516309 and #46385516392). PR #62 remains draft/open/unmerged/undeployed.
 - The challenge table and private Supabase migration are committed but not applied. Real SMTP, staging, browser and cross-device acceptance remain outstanding.
