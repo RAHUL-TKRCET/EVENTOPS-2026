@@ -398,3 +398,17 @@ Support distinct loading, empty, ready, validation, unauthenticated (401), forbi
 - This clarification does not authorize a production database migration, RLS/grant/policy change, production test registration, email to real users, or a deployment.
 - Any schema change remains subject to the independent database/security gate and explicit approval.
 - The roadmap's historical status rows are not changed by this product clarification. Update them only when implementation or acceptance evidence changes.
+
+
+## Implementation checkpoint — six-digit OTP selected (2026-11-30)
+
+This plan remains the behavioral baseline; the following is implementation evidence and supersedes the earlier statement that the ownership-proof mechanism was undecided.
+
+- Public unauthenticated registration now uses a six-digit email OTP for all addresses, not only detected existing accounts. The same generic start response is returned to avoid public account enumeration.
+- The challenge is HMAC-SHA256 hashed (raw OTP not stored), expires after 10 minutes, allows five failed attempts, and is resend-throttled for 60 seconds. Existing public email/IP throttles also apply.
+- The backend creates or links the User/EventMember only after successful verification. Existing PARTICIPANT accounts reuse the same User and retain their password/profile/role. A matching unlinked participant roster row can be attached after proof.
+- New users and memberships are created only after verification; temporary credentials are sent only after the code is accepted. Existing non-PARTICIPANT global roles are rejected without mutation until a multi-role policy is approved.
+- The participant public registration page now presents the OTP entry and resend steps. Authenticated participants retain the direct enrollment path because their session already proves identity.
+- Backend tests and static export passed on PR #62 implementation head `9b7fa22269d724e08946e11f987d1fc718e835ff` (runs #46384342361 and #46384342309). PR #62 is still draft/open/unmerged/undeployed. SMTP, staging migration and deployed browser acceptance are not verified.
+- Supabase migration `20261130130000_create_participant_registration_challenges.sql` and backend bootstrap schema changes are committed but not applied.
+- Next: controlled staging migration and real-mailbox verification; test fresh-device Event B linking, same-event idempotency, concurrency, code expiry/lockout/replay, mail failure/retry and dashboard restoration. Review whether a future explicit multi-role model should permit privileged Users to hold participant EventMember records.
