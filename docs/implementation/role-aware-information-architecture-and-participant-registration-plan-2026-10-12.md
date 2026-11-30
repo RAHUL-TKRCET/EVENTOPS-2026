@@ -264,3 +264,68 @@ Reviewed project and repository sources:
 - Issues #20–#35, especially #22, #23, #24, #25, #27, #28, #30 and #33.
 
 The source docs contain both current architecture and proposed future capabilities. This plan treats code/API observations as current evidence and design diagrams as intended behavior until live/API tests verify it.
+
+
+## 12. Participant identity reuse and multi-event journey — clarification (2026-11-30)
+
+**Status:** Product-flow clarification from the latest discussion; not proof of implementation.
+
+### Identity versus enrollment
+
+- Treat `User` as the single platform-level account identity.
+- Treat `EventMember` as the per-event registration/membership record.
+- The same User can have EventMember records for multiple events. Opening a new event link or using a different device must not create another User.
+- A User with an account but no active membership in Event B must not gain access to Event B's private workspace or data.
+
+### Fresh-device registration for another event
+
+```text
+Existing participant account (User U)
+          |
+          +---- Event A membership (EventMember A)
+          |
+          +---- opens Event B public registration on a new device
+                         |
+                   submits registration
+                         |
+             backend finds candidate email match
+                         |
+             email ownership proof required
+                         |
+                existing User U confirmed
+                         |
+               create EventMember B only
+                         |
+              preserve password and roles
+                         |
+             participant logs in / resumes
+                         |
+              dashboard lists Event A + B
+```
+
+The email match is not ownership proof. Do not auto-link based on email alone. Use a short-lived single-use verification link/OTP or an already-authenticated session bound to the same account. Public responses must not reveal whether the email is registered.
+
+### Participant experience rules
+
+1. Public registration remains the entry point; do not add a mandatory create-account/login step before event registration.
+2. Existing participants entering another event use the same platform identity after ownership proof. They do not create a second account or set a second password.
+3. If already enrolled in that event, show the existing registration state or a safe resume/recovery path.
+4. If enrolled in Event A but not Event B, add only Event B membership; Event A's status and records remain unchanged.
+5. Participant login authenticates the User. The dashboard loads all event memberships authorized for that User and displays each event separately.
+6. Event selection and URL parameters carry context only. Backend membership, ownership, event scope, and permissions decide access.
+7. Existing staff/admin roles, credentials, organization memberships, and other event memberships must not be changed by public participant registration.
+
+### Required acceptance tests
+
+- Existing participant + new device + second event => same User, one new EventMember after ownership proof.
+- Same participant can log in from either device and see all authorized events.
+- Same-event duplicate registration returns existing status; no duplicate User/EventMember.
+- Unverified email cannot attach a registration to another person's account.
+- Adding participant membership does not alter an existing staff/admin role or password.
+- Event A membership never authorizes Event B.
+- Cross-event ID tampering is denied; dashboard data remains participant-owned and event-scoped.
+- Concurrent registration/verification retries and email failure/retry do not duplicate records or side effects.
+
+### Implementation note
+
+Before coding, inspect the live repository's User/EventMember models, migrations, normalized-email behavior, registration and login APIs, email provider, and participant dashboard API. Confirm actual uniqueness constraints and legacy duplicate handling; do not assume email is globally unique until verified. No parallel registration table or production migration should be introduced without a model audit and the existing database/security approval gate.
