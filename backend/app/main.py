@@ -51,9 +51,17 @@ app = FastAPI(
     openapi_url="/api/v1/openapi.json",
 )
 
+# Keep the GitHub Pages site origin explicit and normalized. The browser
+# origin excludes the repository path (/EVENTOPS-2026).
 cors_origins = sorted({
     origin.strip().rstrip("/")
-    for origin in [settings.CLIENT_ORIGIN, *settings.ALLOWED_ORIGINS, "http://localhost:3000", "http://127.0.0.1:3000", "https://rahul-tkrcet.github.io"]
+    for origin in [
+        settings.CLIENT_ORIGIN,
+        *settings.ALLOWED_ORIGINS,
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "https://rahul-tkrcet.github.io",
+    ]
     if origin and origin.strip()
 })
 app.add_middleware(
@@ -61,7 +69,18 @@ app.add_middleware(
     allow_origins=cors_origins,
     allow_credentials=True,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
-    allow_headers=["*"],
+    # Explicitly allow the headers used by the browser API client. This
+    # includes the two headers that trigger the protected Events preflight.
+    allow_headers=[
+        "Accept",
+        "Authorization",
+        "Content-Type",
+        "Origin",
+        "X-Organization-Id",
+        "X-Request-Id",
+    ],
+    expose_headers=["X-Request-Id", "Request-Id"],
+    max_age=600,
 )
 
 @app.get("/health", tags=["System Diagnostics"])
