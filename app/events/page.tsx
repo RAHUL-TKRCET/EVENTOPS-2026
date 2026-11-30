@@ -192,7 +192,7 @@ export default function EventsListPage() {
               {failure.diagnostics.length > 0 && (
                 <details className="mt-3 rounded-lg border border-amber-400/20 bg-slate-950/40 p-3 text-xs text-amber-100/80">
                   <summary className="cursor-pointer font-semibold">Technical details (safe to share)</summary>
-                  <pre className="mt-2 whitespace-pre-wrap break-all font-mono">{failure.diagnostics.join("\\n")}</pre>
+                  <pre className="mt-2 whitespace-pre-wrap break-all font-mono">{failure.diagnostics.join("\n")}</pre>
                 </details>
               )}
               <Button className="mt-3 ml-2" variant="outline" size="sm" disabled={isRefreshing} onClick={() => void loadEvents(true)}>Retry</Button>
