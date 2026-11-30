@@ -39,3 +39,55 @@ jobs:
           FASTAPI_CLOUD_TOKEN: ${{ secrets.FASTAPI_CLOUD_TOKEN }}
           # App IDs are identifiers, not credentials. Pin this workflow to the app Rahul supplied.
           FASTAPI_CLOUD_APP_ID: "3eca7af9-9687-4947-ab54-6ec8c867adaf"
+      - name: Verify deployed API CORS preflight
+        env:
+          API_ROOT: "https://eventops-2026-6fecaa15.fastapicloud.dev/api/v1"
+        run: |
+          python - <<'PY'
+          import os
+          from urllib.error import HTTPError
+          from urllib.request import Request, urlopen
+
+          origin = "https://rahul-tkrcet.github.io"
+          api_root = os.environ["API_ROOT"].rstrip("/")
+          preflight = Request(
+              f"{api_root}/events",
+              method="OPTIONS",
+              headers={
+                  "Origin": origin,
+                  "Access-Control-Request-Method": "GET",
+                  "Access-Control-Request-Headers": "authorization,x-organization-id",
+              },
+          )
+          with urlopen(preflight, timeout=30) as response:
+              assert response.status == 200, f"Unexpected preflight status: {response.status}"
+              headers = response.headers
+              assert headers.get("Access-Control-Allow-Origin") == origin, headers
+              assert headers.get("Access-Control-Allow-Credentials") == "true", headers
+              allowed_methods = headers.get("Access-Control-Allow-Methods", "").upper()
+              assert "GET" in allowed_methods.split(", "), headers
+              allowed_headers = headers.get("Access-Control-Allow-Headers", "").lower()
+              assert "authorization" in allowed_headers, headers
+              assert "x-organization-id" in allowed_headers, headers
+
+          protected = Request(
+              f"{api_root}/events",
+              method="GET",
+              headers={
+                  "Origin": origin,
+                  "Authorization": "Bearer invalid-deployment-smoke-test",
+                  "x-organization-id": "deployment-smoke-test",
+              },
+          )
+          try:
+              with urlopen(protected, timeout=30) as response:
+                  status = response.status
+                  headers = response.headers
+          except HTTPError as error:
+              status = error.code
+              headers = error.headers
+
+          assert status == 401, f"Expected protected endpoint 401, received {status}"
+          assert headers.get("Access-Control-Allow-Origin") == origin, headers
+          print("CORS smoke test passed: authenticated Events preflight is allowed and protected 401 responses retain CORS headers.")
+          PY
