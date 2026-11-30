@@ -97,9 +97,9 @@ export default function EventsListPage() {
     else setIsLoading(true);
     setFailure(null);
 
+    const organizationId = getActiveOrganizationId();
+    setHasOrganizationContext(Boolean(organizationId));
     try {
-      const organizationId = getActiveOrganizationId();
-      setHasOrganizationContext(Boolean(organizationId));
       const result = await eventsApi.getAll();
       setEvents(Array.isArray(result) ? result : []);
       setLastLoadedAt(new Date());
