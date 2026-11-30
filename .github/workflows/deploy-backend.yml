@@ -55,6 +55,7 @@ jobs:
               method="OPTIONS",
               headers={
                   "Origin": origin,
+                  "User-Agent": "EVENTOPS-deployment-smoke/1.0",
                   "Access-Control-Request-Method": "GET",
                   "Access-Control-Request-Headers": "authorization,x-organization-id",
               },
@@ -75,6 +76,7 @@ jobs:
               method="GET",
               headers={
                   "Origin": origin,
+                  "User-Agent": "EVENTOPS-deployment-smoke/1.0",
                   "Authorization": "Bearer invalid-deployment-smoke-test",
                   "x-organization-id": "deployment-smoke-test",
               },
