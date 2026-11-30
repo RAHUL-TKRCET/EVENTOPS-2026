@@ -76,7 +76,7 @@ def event_login(payload: EventLoginRequest, db: Session = Depends(get_db)):
     event = db.query(Event).filter(Event.id == payload.eventId).first()
     if not event:
         raise HTTPException(status_code=404, detail="Event not found.")
-    return _token_response(user, member.role, event.organization_id, event.id)
+    # Participant identity is platform-wide; event membership is checked by each event API.\n    # Keep staff sessions event-scoped, but let participant dashboards load every own enrollment.\n    if member.role == "PARTICIPANT":\n        return _token_response(user, member.role, event.organization_id)\n    return _token_response(user, member.role, event.organization_id, event.id)
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -403,7 +403,7 @@ def register_for_event(
         if (member.status or "").upper() != "ACTIVE":
             raise HTTPException(status_code=403, detail="This event registration is not active. Contact the event organizer.")
         # Retries and repeated clicks return the existing persisted registration.
-        session = _token_response(current_user, "PARTICIPANT", event.organization_id, event.id)
+        session = _token_response(current_user, "PARTICIPANT", event.organization_id)
         return EventRegistrationResult(
             eventId=event.id,
             eventName=event.name,
@@ -464,7 +464,7 @@ def register_for_event(
         # active enrollment, never a registration from another account.
         existing = _registration_member(db, event.id, current_user)
         if existing and (existing.status or "").upper() == "ACTIVE":
-            session = _token_response(current_user, "PARTICIPANT", event.organization_id, event.id)
+            session = _token_response(current_user, "PARTICIPANT", event.organization_id)
             return EventRegistrationResult(
                 eventId=event.id,
                 eventName=event.name,
@@ -475,7 +475,7 @@ def register_for_event(
             )
         raise HTTPException(status_code=409, detail="Event registration could not be completed due to a data conflict. Please retry.") from exc
 
-    session = _token_response(current_user, "PARTICIPANT", event.organization_id, event.id)
+    session = _token_response(current_user, "PARTICIPANT", event.organization_id)
     return EventRegistrationResult(
         eventId=event.id,
         eventName=event.name,
