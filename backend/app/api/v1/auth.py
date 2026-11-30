@@ -76,7 +76,11 @@ def event_login(payload: EventLoginRequest, db: Session = Depends(get_db)):
     event = db.query(Event).filter(Event.id == payload.eventId).first()
     if not event:
         raise HTTPException(status_code=404, detail="Event not found.")
-    # Participant identity is platform-wide; event membership is checked by each event API.\n    # Keep staff sessions event-scoped, but let participant dashboards load every own enrollment.\n    if member.role == "PARTICIPANT":\n        return _token_response(user, member.role, event.organization_id)\n    return _token_response(user, member.role, event.organization_id, event.id)
+    # Participant identity is platform-wide; event membership is checked by each event API.
+    # Keep staff sessions event-scoped, but let participant dashboards load every own enrollment.
+    if member.role == "PARTICIPANT":
+        return _token_response(user, member.role, event.organization_id)
+    return _token_response(user, member.role, event.organization_id, event.id)
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
