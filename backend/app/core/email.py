@@ -67,12 +67,12 @@ def send_participant_registration_otp(to_email: str, name: str, code: str, event
     message["From"] = settings.SMTP_FROM_EMAIL
     message["To"] = to_email
     message.set_content(
-        f"Hello {name},\\n\\n"
-        f"Use this six-digit code to verify your email for {event_name}:\\n\\n"
-        f"{code}\\n\\n"
-        f"This code expires in {expires_minutes} minutes and can be used once. EVENTOPS staff will never ask you to share it.\\n"
-        f"Event reference: {event_id}\\n\\n"
-        "If you did not request this, ignore this email. No account or event registration changes until the code is verified.\\n"
+        f"Hello {name},\n\n"
+        f"Use this six-digit code to verify your email for {event_name}:\n\n"
+        f"{code}\n\n"
+        f"This code expires in {expires_minutes} minutes and can be used once. EVENTOPS staff will never ask you to share it.\n"
+        f"Event reference: {event_id}\n\n"
+        "If you did not request this, ignore this email. No account or event registration changes until the code is verified.\n"
     )
     try:
         context = ssl.create_default_context()

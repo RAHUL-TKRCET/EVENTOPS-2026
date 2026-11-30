@@ -217,3 +217,43 @@ def test_credential_email_failure_rolls_back_new_identity_and_keeps_code_retryab
         assert record.consumed_at is None
     finally:
         db.close()
+
+
+def test_otp_email_uses_readable_line_breaks(monkeypatch):
+    import app.core.email as email_module
+    from app.core.config import settings
+
+    captured = {}
+
+    class FakeSMTP:
+        def __init__(self, *_args, **_kwargs):
+            pass
+        def __enter__(self):
+            return self
+        def __exit__(self, *_args):
+            return False
+        def ehlo(self):
+            pass
+        def starttls(self, **_kwargs):
+            pass
+        def login(self, *_args):
+            pass
+        def send_message(self, message):
+            captured["body"] = message.get_content()
+            return {}
+
+    monkeypatch.setattr(settings, "EMAIL_PROVIDER", "smtp")
+    monkeypatch.setattr(settings, "SMTP_HOST", "smtp.example.test")
+    monkeypatch.setattr(settings, "SMTP_FROM_EMAIL", "noreply@example.test")
+    monkeypatch.setattr(settings, "SMTP_USERNAME", "test-user")
+    monkeypatch.setattr(settings, "SMTP_PASSWORD", "test-password")
+    monkeypatch.setattr(settings, "SMTP_USE_TLS", False)
+    monkeypatch.setattr(email_module.smtplib, "SMTP", FakeSMTP)
+
+    email_module.send_participant_registration_otp(
+        "participant@example.test", "Test Participant", "012345",
+        "Test Event", "evt-email-body", 10,
+    )
+    assert "012345" in captured["body"]
+    assert "012345\n\n" in captured["body"]
+    assert "\\n" not in captured["body"]
