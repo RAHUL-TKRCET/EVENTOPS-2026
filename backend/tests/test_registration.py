@@ -449,7 +449,7 @@ def test_delete_draft_rejects_published_event_and_generic_status_updates(client)
     assert update_response.status_code == 400
 
 
-def test_event_registration_persists_membership_and_returns_scoped_session(client):
+def test_event_registration_persists_membership_and_returns_account_wide_session(client):
     email, token, user_id, event_id = _create_participant_and_event(client)
     response = client.post(
         "/api/v1/auth/event-registration",
