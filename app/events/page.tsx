@@ -9,45 +9,65 @@ import { EventItem } from "@/types";
 import { Calendar, Plus, Users, Building, ArrowRight, RefreshCw, AlertTriangle, Clock3 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { eventsApi } from "@/lib/api/events";
-import { getActiveOrganizationId } from "@/lib/api/config";
+import { API_BASE_URL, getActiveOrganizationId } from "@/lib/api/config";
 
 type ApiFailureKind = "unauthenticated" | "forbidden" | "not-found" | "network" | "server" | "unknown";
 
-function classifyApiFailure(error: unknown): { kind: ApiFailureKind; message: string; hint: string } {
+function classifyApiFailure(error: unknown, hasOrganizationContext: boolean): {
+  kind: ApiFailureKind;
+  message: string;
+  hint: string;
+  diagnostic: { code: string; endpoint: string; status: string; requestId: string; browserDetail: string; organizationHeader: string };
+} {
   const message = error instanceof Error ? error.message : "Unable to load events for this workspace.";
-  const status = error && typeof error === "object" && "status" in error
-    ? Number((error as { status?: unknown }).status)
-    : undefined;
+  const details = error && typeof error === "object" ? error as Record<string, unknown> : {};
+  const status = typeof details.status === "number" ? details.status : undefined;
+  const cause = details.cause;
+  const browserDetail = cause instanceof Error ? `${cause.name}: ${cause.message}` : cause ? String(cause) : "";
+  const diagnostic = {
+    code: typeof details.code === "string" ? details.code : "UNCLASSIFIED",
+    endpoint: typeof details.endpoint === "string" ? details.endpoint : `${API_BASE_URL}/events`,
+    status: status ? String(status) : "No HTTP response (request failed before a response was received)",
+    requestId: typeof details.requestId === "string" ? details.requestId : "Not provided",
+    browserDetail: browserDetail || message,
+    organizationHeader: hasOrganizationContext ? "Present" : "Missing",
+  };
 
   if (status === 401) return {
     kind: "unauthenticated",
     message: "Your admin session is missing or has expired.",
     hint: "Sign in again with your Organization Admin account, then refresh this page.",
+    diagnostic,
   };
   if (status === 403) return {
     kind: "forbidden",
     message: "Your account is signed in but cannot view events in this organization.",
     hint: "Check that the active organization membership belongs to this workspace. Contact an organization owner if access should be granted.",
+    diagnostic,
   };
   if (status === 404) return {
     kind: "not-found",
     message: "The events service or requested resource was not found.",
     hint: "Check the deployed API version and endpoint configuration.",
+    diagnostic,
   };
   if (/could not reach the API|failed to fetch|network|cors|load failed/i.test(message)) return {
     kind: "network",
     message: "The browser could not complete its connection to the events service.",
-    hint: "This may be a network, CORS, TLS, or service-connectivity issue. Retry, then inspect the browser request details if it persists.",
+    hint: "This may be a network, CORS, TLS, or service-connectivity issue. The technical details below identify the exact endpoint and browser error.",
+    diagnostic,
   };
   if (status && status >= 500) return {
     kind: "server",
     message: "The events service encountered a server error.",
     hint: "The service is responding, but could not complete this request. Retry later or report the error code to support.",
+    diagnostic,
   };
   return {
     kind: "unknown",
     message,
     hint: "Retry the request. If it continues, report the message and the time it occurred.",
+    diagnostic,
   };
 }
 
@@ -77,16 +97,16 @@ export default function EventsListPage() {
     else setIsLoading(true);
     setFailure(null);
 
+    const organizationId = getActiveOrganizationId();
+    setHasOrganizationContext(Boolean(organizationId));
     try {
-      const organizationId = getActiveOrganizationId();
-      setHasOrganizationContext(Boolean(organizationId));
       const result = await eventsApi.getAll();
       setEvents(Array.isArray(result) ? result : []);
       setLastLoadedAt(new Date());
     } catch (error) {
       // Keep the last successful result visible during a failed manual refresh.
       // On the initial load there is no known-good data to show.
-      setFailure(classifyApiFailure(error));
+      setFailure(classifyApiFailure(error, Boolean(organizationId)));
     } finally {
       setIsLoading(false);
       setIsRefreshing(false);
@@ -166,6 +186,17 @@ export default function EventsListPage() {
             <div className="min-w-0">
               <p className="font-semibold">{failure.message}</p>
               <p className="mt-1 text-amber-100/80">{failure.hint}</p>
+              <details className="mt-3 rounded-lg border border-amber-200/20 bg-black/20 p-3 text-left">
+                <summary className="cursor-pointer font-medium text-amber-100">Technical details (safe to share)</summary>
+                <dl className="mt-2 grid gap-2 text-xs text-amber-100/80">
+                  <div><dt className="font-semibold">Error code</dt><dd className="break-all font-mono">{failure.diagnostic.code}</dd></div>
+                  <div><dt className="font-semibold">Endpoint</dt><dd className="break-all font-mono">{failure.diagnostic.endpoint}</dd></div>
+                  <div><dt className="font-semibold">HTTP response</dt><dd className="break-all font-mono">{failure.diagnostic.status}</dd></div>
+                  <div><dt className="font-semibold">Browser detail</dt><dd className="break-all font-mono">{failure.diagnostic.browserDetail}</dd></div>
+                  <div><dt className="font-semibold">Request ID</dt><dd className="break-all font-mono">{failure.diagnostic.requestId}</dd></div>
+                  <div><dt className="font-semibold">Organization header</dt><dd>{failure.diagnostic.organizationHeader}</dd></div>
+                </dl>
+              </details>
               {events.length > 0 && <p className="mt-2 text-xs text-amber-100/70">Showing the last successfully loaded event list. It may be out of date.</p>}
               {failure.kind === "unauthenticated" && <Button className="mt-3" size="sm" variant="outline" onClick={() => router.push("/login")}>Go to admin sign in</Button>}
               <Button className="mt-3 ml-2" variant="outline" size="sm" disabled={isRefreshing} onClick={() => void loadEvents(true)}>Retry</Button>
