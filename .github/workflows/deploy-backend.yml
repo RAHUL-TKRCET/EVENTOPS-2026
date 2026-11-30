@@ -37,4 +37,5 @@ jobs:
         run: uv run fastapi deploy
         env:
           FASTAPI_CLOUD_TOKEN: ${{ secrets.FASTAPI_CLOUD_TOKEN }}
-          FASTAPI_CLOUD_APP_ID: ${{ secrets.FASTAPI_CLOUD_APP_ID }}
+          # App IDs are identifiers, not credentials. Pin this workflow to the app Rahul supplied.
+          FASTAPI_CLOUD_APP_ID: "3eca7af9-9687-4947-ab54-6ec8c867adaf"
