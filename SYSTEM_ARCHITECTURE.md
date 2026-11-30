@@ -316,3 +316,65 @@ The frontend is built with complete API decouplings. Replacing mock implementati
 2. **PostgreSQL Relational Schema:** Tables for tenants, memberships, events, and allocations map directly to the interfaces in `types/index.ts`.
 3. **WebSockets:** `lib/websocket/index.ts` provides a structured subscribe/publish interface for bidirectional real-time telemetry.
 4. **CP-SAT Integration:** The constraint payload schema sent by `lib/api/allocation.ts` directly satisfies Google OR-Tools Python solver bindings.
+
+
+## 9. Participant identity and multi-event enrollment model (clarified 2026-11-30)
+
+**Status:** Logical domain clarification. This section does not assert that the current production schema already implements these relationships.
+
+### 9.1 Separate the person account from event membership
+
+The platform-level `USER` represents one person/account. An event-specific `EVENT_MEMBER` (repository implementation terminology: `EventMember`) represents that person's enrollment in one event.
+
+Conceptual relationship:
+
+```mermaid
+erDiagram
+    USER ||--o{ EVENT_MEMBER : enrolls_in
+    EVENT ||--o{ EVENT_MEMBER : has
+    USER {
+        string id PK
+        string email
+        string name
+    }
+    EVENT {
+        string id PK
+        string name
+        string status
+    }
+    EVENT_MEMBER {
+        string id PK
+        string userId FK
+        string eventId FK
+        string status
+    }
+```
+
+A single User can therefore have separate memberships for Event A and Event B. Registration in a new event adds an event membership to the existing identity; it does not create a second platform account. Event membership and permissions remain event-scoped.
+
+### 9.2 Existing-account linking must prove ownership
+
+A normalized email match identifies a possible existing account; it is not sufficient authorization to link a new membership. Before attaching a new event enrollment to an existing User, require either:
+- a short-lived, single-use email verification link/OTP delivered to the submitted address; or
+- an already-authenticated session demonstrably bound to that same User.
+
+Public registration responses must not reveal whether an account exists. The verification flow must be rate-limited, auditable, single-use, expiring, and safe to retry.
+
+After proof, create or recover only the EventMember for the selected event. Preserve the existing password, global role, organization memberships, and other event memberships. If the email belongs to an existing staff/admin account, participant enrollment must not downgrade or elevate that account's role.
+
+### 9.3 Participant workspace reads memberships, not URL assumptions
+
+After authentication, the participant workspace loads the authenticated User's persisted event memberships from the backend. It displays only events the user is authorized to access, with each enrollment's own status. Event selection or an `eventId` query parameter is context, not permission. Every protected request must independently validate identity, active membership, event scope, ownership, and permission.
+
+### 9.4 Integrity and migration guardrails
+
+- Intended invariant: at most one event membership for a given User and Event.
+- Make registration and verification idempotent under retries and concurrent requests.
+- Inspect actual User/EventMember models, migrations, existing email normalization/uniqueness, and legacy duplicate data before changing constraints.
+- Do not create a parallel registration table if the existing membership model can represent the lifecycle.
+- Do not assume normalized email is already globally unique until verified in the current schema.
+- Any production schema, RLS, grant, or policy change remains subject to the independent database/security approval gate.
+
+### 9.5 Required architecture acceptance
+
+Verify same-user multi-event enrollment, second-device ownership proof, same-event duplicate handling, privileged-role preservation, cross-event denial, participant-owned dashboard data, email failure/retry, and concurrent idempotency. Record CI, deployment, and live acceptance separately; this logical design is not implementation evidence.
