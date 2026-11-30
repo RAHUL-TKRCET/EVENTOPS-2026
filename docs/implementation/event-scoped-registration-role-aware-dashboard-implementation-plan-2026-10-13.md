@@ -316,3 +316,85 @@ Support distinct loading, empty, ready, validation, unauthenticated (401), forbi
 - [Issue #35](https://github.com/RAHUL-TKRCET/EVENTOPS-2026/issues/35)
 - [PR #5](https://github.com/RAHUL-TKRCET/EVENTOPS-2026/pull/5)
 - [PR #36](https://github.com/RAHUL-TKRCET/EVENTOPS-2026/pull/36)
+
+
+## 16. Participant identity reuse across events — clarified product flow (2026-11-30)
+
+**Status:** Clarification from the latest product discussion. This is an implementation requirement, not a claim about current deployed behavior. Inspect the current API, ORM models, migrations, frontend routes, and provider configuration before changing code or schema.
+
+### 16.1 Canonical domain relationship
+
+- `User` represents the platform-level person/account and is reused across events.
+- `EventMember` represents that user's membership/enrollment in one specific event.
+- One User may have multiple EventMember records, one per event. The selected event does not define a new account.
+- A User account alone is not event access. Each protected event request must validate that User's active membership and permissions for that event.
+- Do not create a second global account merely because a participant opened a fresh page, another device, or a different event registration link.
+
+### 16.2 Existing-email registration flow
+
+1. Participant opens the public registration link for Event B and submits the registration form without first creating an account or signing in.
+2. Backend validates Event B's publication, registration window, eligibility, required fields, and event-specific rules.
+3. Backend normalizes the submitted email and checks for a possible existing identity. A match is only a candidate identity; **email equality alone must never auto-link the new enrollment**.
+4. Public response remains generic to avoid account enumeration. Send a short-lived, single-use email verification link/OTP, unless an authenticated session already proves ownership of the same User.
+5. After successful proof, bind the registration attempt to the existing User ID and create/recover EventMember(User, Event B).
+6. Preserve the existing password, global role, organization memberships, and all other event memberships. Do not issue a replacement password or downgrade/elevate the account.
+7. Confirm only after persistence and truthful email-provider acceptance state. Pending/failed delivery has a safe retry/recovery path.
+8. A fresh device completes the same email proof and resolves to the same User; device/browser storage is not an identity key.
+
+### 16.3 New identity, duplicate, and privileged-account cases
+
+- New email/no existing identity: create/link the User and EventMember as one logical, recoverable, idempotent workflow, then initiate the approved activation/set-password process.
+- Existing membership for the selected event: return its current status/resume path; do not create another EventMember.
+- Existing account enrolled in Event A but not Event B: reuse the same User and create only Event B's membership after ownership proof.
+- Existing staff/admin identity: allow a participant membership only through the same ownership proof and approved policy; never alter the existing global role or credentials.
+- Disabled/locked/unverified account: follow an explicit recovery/admin policy; do not silently create a second account.
+- Concurrent submissions, resends, and verification callbacks must not duplicate identity, membership, or email side effects.
+
+### 16.4 Participant login and dashboard contract
+
+- Authentication resolves one platform User identity.
+- The participant dashboard obtains the user's event memberships from an authenticated backend API; it must not infer registrations from local storage, a typed email, or URL parameters.
+- Display each authorized event with its own enrollment status and event context. A participant enrolled in A and B can switch between them without creating separate accounts.
+- Selecting an event changes context, not authorization. Backend checks membership, status, ownership, and object-to-event relationships for every protected request.
+- Event-specific login may validate the selected event at sign-in; after authentication the participant workspace should still load the complete set of memberships the user is authorized to see.
+- Direct open, refresh, logout/login, and cross-device use must restore persisted memberships and enforce the same checks.
+
+### 16.5 Data and security invariants
+
+- Candidate lookup uses a consistently normalized email representation; ownership must be proven before linking.
+- Public responses must not disclose account existence.
+- Use single-use, expiring verification credentials, rate limiting, audit events, and safe resend/recovery controls.
+- Inspect current schema before choosing constraints or migrations. The intended invariant is one EventMember per (User, Event); enforce it transactionally and at the database layer if compatible with the existing model.
+- Inspect existing User email uniqueness and legacy duplicates before asserting global uniqueness or introducing a migration.
+- Keep registration idempotent across API retries and concurrent requests.
+- Every event/team/submission/dashboard query remains server-scoped to the authenticated User and selected Event.
+
+### 16.6 Required acceptance tests
+
+- Existing participant registers for a second event from another device; after email ownership proof, the existing User is reused and one new EventMember is created.
+- Same user logs in from either device and sees both authorized event memberships.
+- Re-registering for the same event returns the existing enrollment and creates no duplicate.
+- Unverified use of another person's email cannot link an enrollment to that person's account.
+- Existing privileged/staff role and password remain unchanged after adding participant membership.
+- Event A membership does not authorize Event B until Event B membership is valid and active.
+- Tampered event/team/submission/participant identifiers are denied.
+- Concurrent registration and verification retries remain idempotent, including email side effects.
+- Email pending/failure is truthful and recoverable without duplicate membership.
+- Dashboard memberships and status survive refresh and a new login session.
+
+### 16.7 Implementation sequence
+
+1. Audit current User and EventMember models, email normalization, uniqueness constraints, registration endpoint, transaction boundaries, email delivery, event-login endpoint, participant dashboard API, and migrations.
+2. Document actual behavior and gaps; do not assume the historical PR #47 design or older chat notes match current main.
+3. Agree the ownership proof and disabled-account recovery policy.
+4. Implement the smallest backend change to safely resolve an existing identity and create an event-scoped membership, with idempotency and authorization tests.
+5. Connect the public registration UI to the pending-verification / verified-resume states without exposing account existence.
+6. Connect participant login/dashboard to the authenticated User's persisted membership list and event selector.
+7. Verify A/B isolation, same-event duplicate, cross-device, role-preservation, email failure/retry, direct-route/refresh, and concurrent-request scenarios.
+8. Record exact commit, CI, deployment, provider acceptance, and live browser evidence separately. Do not mark acceptance from unit tests alone.
+
+### 16.8 Release boundaries
+
+- This clarification does not authorize a production database migration, RLS/grant/policy change, production test registration, email to real users, or a deployment.
+- Any schema change remains subject to the independent database/security gate and explicit approval.
+- The roadmap's historical status rows are not changed by this product clarification. Update them only when implementation or acceptance evidence changes.
