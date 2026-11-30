@@ -85,7 +85,7 @@ def test_duplicate_email_is_rejected(client):
                "organizationName": "Example Institute"}
     first = client.post("/api/v1/auth/register", json=payload)
     second = client.post("/api/v1/auth/register", json=payload)
-    assert first.status_code == 202, first.text
+    assert first.status_code == 201, first.text
     assert second.status_code == 400
     assert "already exists" in second.json()["detail"].lower()
 
