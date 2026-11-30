@@ -521,6 +521,25 @@ def test_event_registration_rejects_unpublished_or_closed_event(client):
     assert "deadline" in closed.json()["detail"].lower()
 
 
+def test_participant_event_login_restores_account_wide_membership_access(client):
+    email, token, user_id, event_a = _create_participant_and_event(client)
+    enrollment = client.post("/api/v1/auth/event-registration", json={"eventId": event_a},
+                             headers={"Authorization": f"Bearer {token}"})
+    assert enrollment.status_code == 201, enrollment.text
+
+    logged_in = client.post("/api/v1/auth/event-login", json={
+        "eventId": event_a, "email": email,
+        "password": "A-strong-test-password-2026", "role": "PARTICIPANT",
+    })
+    assert logged_in.status_code == 200, logged_in.text
+    assert logged_in.json()["user"]["id"] == user_id
+    registrations = client.get("/api/v1/auth/event-registrations", headers={
+        "Authorization": f"Bearer {logged_in.json()['accessToken']}",
+    })
+    assert registrations.status_code == 200, registrations.text
+    assert [row["eventId"] for row in registrations.json()] == [event_a]
+
+
 def test_participant_can_register_for_multiple_events_with_one_identity(client):
     email, token, user_id, event_a = _create_participant_and_event(client)
     now = datetime.now(timezone.utc)
