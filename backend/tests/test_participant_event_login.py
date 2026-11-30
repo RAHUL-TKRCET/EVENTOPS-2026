@@ -97,6 +97,14 @@ def test_participant_event_login_requires_matching_active_membership():
         assert allowed.json()["user"]["role"] == "PARTICIPANT"
         assert allowed.json()["accessToken"]
 
+        # The account-wide participant token may read its enrolled event,
+        # but must not read another event merely by changing the URL.
+        headers = {"Authorization": f"Bearer {allowed.json()['accessToken']}"}
+        own_event = client.get(f"/api/v1/events/{event_id}", headers=headers)
+        assert own_event.status_code == 200, own_event.text
+        other_event = client.get(f"/api/v1/events/{other_event_id}", headers=headers)
+        assert other_event.status_code == 403, other_event.text
+
         denied = client.post("/api/v1/auth/event-login", json={
             "eventId": other_event_id,
             "email": email,

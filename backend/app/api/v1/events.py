@@ -194,6 +194,12 @@ def require_event_scope(event: Event, user: User) -> None:
         if not org_scope or event.organization_id != org_scope:
             raise HTTPException(status_code=403, detail="Cross-organization event access denied.")
         return
+    if role == "PARTICIPANT":
+        # A platform-wide participant JWT must still prove active enrollment
+        # in the specific event whose data is being requested.
+        if event.id not in getattr(user, "active_event_ids", set()):
+            raise HTTPException(status_code=403, detail="An active participant membership is required for this event.")
+        return
     if role == "EVENT_ADMIN":
         if event.owner_id != user.id:
             raise HTTPException(status_code=403, detail="Event access denied.")

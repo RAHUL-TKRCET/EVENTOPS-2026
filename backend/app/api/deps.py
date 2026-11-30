@@ -70,6 +70,17 @@ def get_current_user(
         user.active_role = user.role
         user.active_event_id = None
         user.active_organization_id = user.organization_id
+    if token_role == "PARTICIPANT" and not token_event_id:
+        # Account-wide participant sessions carry identity, not blanket event access.
+        # Resolve current active enrollments from the database on every request so
+        # revoked memberships stop authorizing event data immediately.
+        user.active_event_ids = {
+            event_id for (event_id,) in db.query(EventMember.event_id).filter(
+                EventMember.user_id == user.id,
+                EventMember.role == "PARTICIPANT",
+                EventMember.status == "ACTIVE",
+            ).all()
+        }
     return user
 
 
