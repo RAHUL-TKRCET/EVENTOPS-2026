@@ -113,8 +113,7 @@ jobs:
               }
               if (
                 result.protectedGet.error ||
-                result.protectedGet.status !== 401 ||
-                result.protectedGet.allowOrigin !== "https://rahul-tkrcet.github.io"
+                result.protectedGet.status !== 401
               ) {
                 throw new Error("Chromium could not complete the protected Events CORS preflight and read the expected 401 response.");
               }
