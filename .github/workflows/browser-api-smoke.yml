@@ -1,0 +1,129 @@
+name: Browser API Connectivity Smoke Test
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/browser-api-smoke.yml"
+  pull_request:
+    branches:
+      - main
+    paths:
+      - ".github/workflows/browser-api-smoke.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  browser-cors:
+    name: Verify API from a real Chromium page origin
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Playwright
+        run: npm install --no-save --no-package-lock playwright@1.56.1
+
+      - name: Install Chromium
+        run: npx playwright install --with-deps chromium
+
+      - name: Test public GET and authenticated Events CORS preflight in Chromium
+        run: |
+          node <<'JS'
+          const { chromium } = require("playwright");
+
+          (async () => {
+            const browser = await chromium.launch({ headless: true });
+            const page = await browser.newPage();
+            const failedRequests = [];
+            page.on("requestfailed", (request) => {
+              failedRequests.push({
+                url: request.url(),
+                error: request.failure()?.errorText || "unknown",
+                method: request.method(),
+              });
+            });
+
+            try {
+              const pageResponse = await page.goto(
+                "https://rahul-tkrcet.github.io/EVENTOPS-2026/events",
+                { waitUntil: "domcontentloaded", timeout: 60000 }
+              );
+              const pageOrigin = await page.evaluate(() => window.location.origin);
+              if (pageOrigin !== "https://rahul-tkrcet.github.io") {
+                throw new Error(`Unexpected test page origin: ${pageOrigin}`);
+              }
+              console.log("Page status:", pageResponse?.status(), "origin:", pageOrigin);
+
+              const result = await page.evaluate(async () => {
+                const root = "https://eventops-2026-6fecaa15.fastapicloud.dev/api/v1";
+                const run = async (name, url, init) => {
+                  try {
+                    const response = await fetch(url, init);
+                    return {
+                      name,
+                      status: response.status,
+                      ok: response.ok,
+                      allowOrigin: response.headers.get("access-control-allow-origin"),
+                      allowCredentials: response.headers.get("access-control-allow-credentials"),
+                      requestId: response.headers.get("x-request-id") || response.headers.get("request-id"),
+                      body: (await response.text()).slice(0, 300),
+                    };
+                  } catch (error) {
+                    return {
+                      name,
+                      errorName: error?.name || "Error",
+                      error: error?.message || String(error),
+                    };
+                  }
+                };
+
+                const publicGet = await run(
+                  "public-events-get",
+                  `${root}/events/public`,
+                  { method: "GET" }
+                );
+                const protectedGet = await run(
+                  "protected-events-get-with-invalid-test-token",
+                  `${root}/events`,
+                  {
+                    method: "GET",
+                    headers: {
+                      Authorization: "Bearer browser-cors-smoke-invalid-token",
+                      "x-organization-id": "browser-cors-smoke-test",
+                    },
+                  }
+                );
+                return { origin: window.location.origin, publicGet, protectedGet };
+              });
+
+              console.log("BROWSER_CORS_RESULT=" + JSON.stringify({ ...result, failedRequests }, null, 2));
+
+              if (result.publicGet.error || result.publicGet.status !== 200) {
+                throw new Error("Chromium could not read the public Events GET response.");
+              }
+              if (
+                result.protectedGet.error ||
+                result.protectedGet.status !== 401 ||
+                result.protectedGet.allowOrigin !== "https://rahul-tkrcet.github.io"
+              ) {
+                throw new Error("Chromium could not complete the protected Events CORS preflight and read the expected 401 response.");
+              }
+              console.log("PASS: real Chromium page-origin GET and protected Events CORS preflight both succeeded.");
+            } finally {
+              await browser.close();
+            }
+          })().catch((error) => {
+            console.error(error);
+            process.exit(1);
+          });
+          JS
