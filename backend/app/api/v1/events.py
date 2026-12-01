@@ -68,7 +68,8 @@ def map_event_to_response(event: Event, db: Session) -> EventResponse:
                 status=r.status,
                 startTime=r.start_time.isoformat() if r.start_time else "",
                 endTime=r.end_time.isoformat() if r.end_time else "",
-                qualifyingQuota=r.qualifying_quota,
+                # Legacy rows may contain NULL despite the model/schema default.
+                qualifyingQuota=(r.qualifying_quota if r.qualifying_quota is not None else 20),
                 criteria=crit_schemas,
             )
         )
