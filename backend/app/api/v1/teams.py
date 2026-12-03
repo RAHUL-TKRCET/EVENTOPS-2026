@@ -719,3 +719,121 @@ async def scan_qr_token(
         "message": f"Cryptographically verified & checked in {team.name} ({team.id}).",
     }
 
+@router.get("/registration/me")
+def list_my_participant_team_registrations(
+    db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user),
+):
+    """Return team-registration progress only for the signed-in participant."""
+    if _active_role(actor) != "PARTICIPANT" or actor.role != "PARTICIPANT":
+        raise HTTPException(status_code=403, detail="Only participant accounts may view participant team registrations.")
+
+    memberships = db.query(EventMember.event_id).filter(
+        EventMember.user_id == actor.id,
+        EventMember.role == "PARTICIPANT",
+        EventMember.status == "ACTIVE",
+    ).all()
+    active_event_ids = {event_id for (event_id,) in memberships}
+    active_event_id = getattr(actor, "active_event_id", None)
+    if active_event_id:
+        active_event_ids &= {active_event_id}
+    if not active_event_ids:
+        return []
+
+    captain_teams = db.query(ParticipantTeamRegistration).filter(
+        ParticipantTeamRegistration.captain_user_id == actor.id,
+        ParticipantTeamRegistration.event_id.in_(active_event_ids),
+    ).all()
+    member_team_ids = {
+        team_id for (team_id,) in db.query(ParticipantTeamRosterEntry.team_registration_id).filter(
+            ParticipantTeamRosterEntry.user_id == actor.id,
+            ParticipantTeamRosterEntry.status == "VERIFIED",
+        ).all()
+    }
+    member_teams = db.query(ParticipantTeamRegistration).filter(
+        ParticipantTeamRegistration.id.in_(member_team_ids),
+        ParticipantTeamRegistration.event_id.in_(active_event_ids),
+    ).all() if member_team_ids else []
+
+    teams_by_id = {team.id: team for team in [*captain_teams, *member_teams]}
+    result = []
+    for team in sorted(teams_by_id.values(), key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True):
+        event = db.query(Event).filter(Event.id == team.event_id).first()
+        roster = db.query(ParticipantTeamRosterEntry).filter(
+            ParticipantTeamRosterEntry.team_registration_id == team.id
+        ).order_by(ParticipantTeamRosterEntry.created_at.asc()).all()
+        verified_count = sum(1 for row in roster if (row.status or "").upper() == "VERIFIED")
+        result.append({
+            "id": team.id,
+            "eventId": team.event_id,
+            "eventName": event.name if event else "",
+            "name": team.name,
+            "status": team.status,
+            "isCaptain": team.captain_user_id == actor.id,
+            "createdAt": team.created_at.isoformat() if team.created_at else None,
+            "totalMembers": len(roster),
+            "verifiedMembers": verified_count,
+            "pendingMembers": max(0, len(roster) - verified_count),
+            "roster": [
+                {
+                    "id": row.id,
+                    "name": row.name,
+                    "status": row.status,
+                    "isMe": row.user_id == actor.id,
+                    "claimedAt": row.claimed_at.isoformat() if row.claimed_at else None,
+                }
+                for row in roster
+            ],
+        })
+    return result
+
+
+@router.get("/registration/event/{event_id}")
+def list_event_participant_team_registrations(
+    event_id: str,
+    db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user),
+):
+    """Return team roster and claim progress to authorized event administrators."""
+    if _active_role(actor) not in {"SUPER_ADMIN", "ORGANIZATION_ADMIN", "EVENT_ADMIN"}:
+        raise HTTPException(status_code=403, detail="An event administrator role is required to view team registration rosters.")
+
+    event = db.query(Event).filter(Event.id == event_id).first()
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found.")
+    require_event_scope(event, actor)
+
+    teams = db.query(ParticipantTeamRegistration).filter(
+        ParticipantTeamRegistration.event_id == event.id
+    ).order_by(ParticipantTeamRegistration.created_at.desc()).all()
+    result = []
+    for team in teams:
+        roster = db.query(ParticipantTeamRosterEntry).filter(
+            ParticipantTeamRosterEntry.team_registration_id == team.id
+        ).order_by(ParticipantTeamRosterEntry.created_at.asc()).all()
+        verified_count = sum(1 for row in roster if (row.status or "").upper() == "VERIFIED")
+        result.append({
+            "id": team.id,
+            "eventId": event.id,
+            "eventName": event.name,
+            "name": team.name,
+            "status": team.status,
+            "captainUserId": team.captain_user_id,
+            "createdAt": team.created_at.isoformat() if team.created_at else None,
+            "totalMembers": len(roster),
+            "verifiedMembers": verified_count,
+            "pendingMembers": max(0, len(roster) - verified_count),
+            "roster": [
+                {
+                    "id": row.id,
+                    "name": row.name,
+                    "email": row.email,
+                    "status": row.status,
+                    "userId": row.user_id,
+                    "claimedAt": row.claimed_at.isoformat() if row.claimed_at else None,
+                }
+                for row in roster
+            ],
+        })
+    return result
+
