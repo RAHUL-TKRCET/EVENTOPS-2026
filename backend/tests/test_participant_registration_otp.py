@@ -15,7 +15,7 @@ if backend_dir not in sys.path:
 from app.main import app
 from app.core.database import Base, get_db
 from app.core.security import get_password_hash
-from app.models.entities import Event, EventMember, Organization, ParticipantRegistrationChallenge, User
+from app.models.entities import Event, EventMember, Organization, ParticipantRegistrationChallenge, ParticipantTeamRegistration, ParticipantTeamRosterEntry, Team, User
 import app.api.v1.auth as auth_module
 
 
@@ -257,3 +257,109 @@ def test_otp_email_uses_readable_line_breaks(monkeypatch):
     assert "012345" in captured["body"]
     assert "012345\n\n" in captured["body"]
     assert "\\n" not in captured["body"]
+
+
+def test_verified_captain_submits_pending_roster_without_creating_member_accounts(registration_env):
+    client, Session, engine, sent = registration_env
+    seed_event(Session)
+    email = "captain.team@example.com"
+    db = Session()
+    try:
+        event = db.query(Event).filter_by(id="evt-otp").one()
+        event.registration_mode = "TEAM"
+        event.min_team_size = 2
+        event.max_team_size = 3
+        db.commit()
+    finally:
+        db.close()
+
+    challenge = start(client, email)
+    verified = verify(client, challenge, email, sent["codes"][-1])
+    assert verified.status_code == 200, verified.text
+    assert len(sent["credentials"]) == 1
+    temporary_password = sent["credentials"][0][3]
+
+    login = client.post("/api/v1/auth/login", json={
+        "email": email, "password": temporary_password, "role": "PARTICIPANT",
+    })
+    assert login.status_code == 200, login.text
+    token = login.json()["accessToken"]
+
+    submitted = client.post("/api/v1/teams/registration", headers={
+        "Authorization": f"Bearer {token}",
+    }, json={
+        "eventId": "evt-otp",
+        "name": "Verified Captain Team",
+        "members": [
+            {"name": "Pending Member One", "email": "member.one@example.com"},
+            {"name": "Pending Member Two", "email": "member.two@example.com"},
+        ],
+    })
+    assert submitted.status_code == 201, submitted.text
+    body = submitted.json()
+    assert body["status"] == "PENDING"
+    assert len(body["roster"]) == 3
+    assert sum(row["status"] == "VERIFIED" for row in body["roster"]) == 1
+    assert sum(row["status"] == "PENDING" for row in body["roster"]) == 2
+
+    db = Session()
+    try:
+        captain = db.query(User).filter(User.email == email).one()
+        assert captain.email_verified_at is not None
+        team = db.query(ParticipantTeamRegistration).filter_by(id=body["id"]).one()
+        assert team.captain_user_id == captain.id
+        pending = db.query(ParticipantTeamRosterEntry).filter_by(
+            team_registration_id=team.id, status="PENDING"
+        ).all()
+        assert len(pending) == 2
+        assert db.query(User).filter(User.email.in_([
+            "member.one@example.com", "member.two@example.com"
+        ])).count() == 0
+        assert db.query(EventMember).filter(EventMember.email.in_([
+            "member.one@example.com", "member.two@example.com"
+        ])).count() == 0
+        assert db.query(Team).filter(Team.event_id == "evt-otp").count() == 0
+    finally:
+        db.close()
+
+
+def test_team_roster_rejects_unverified_captain(registration_env):
+    client, Session, engine, sent = registration_env
+    seed_event(Session)
+    db = Session()
+    try:
+        event = db.query(Event).filter_by(id="evt-otp").one()
+        event.registration_mode = "TEAM"
+        event.min_team_size = 1
+        event.max_team_size = 3
+        user = User(
+            id="usr-unverified-captain", name="Unverified Captain",
+            email="unverified.captain@example.com",
+            password_hash=get_password_hash("Keep-this-password-123!"),
+            role="PARTICIPANT", organization_id=None,
+        )
+        db.add(user)
+        db.flush()
+        db.add(EventMember(
+            id="mem-unverified-captain", event_id="evt-otp", user_id=user.id,
+            name=user.name, email=user.email, role="PARTICIPANT", status="ACTIVE",
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    login = client.post("/api/v1/auth/login", json={
+        "email": "unverified.captain@example.com",
+        "password": "Keep-this-password-123!", "role": "PARTICIPANT",
+    })
+    assert login.status_code == 200
+    response = client.post("/api/v1/teams/registration", headers={
+        "Authorization": f"Bearer {login.json()['accessToken']}",
+    }, json={"eventId": "evt-otp", "name": "Blocked Team", "members": []})
+    assert response.status_code == 403
+    db = Session()
+    try:
+        assert db.query(ParticipantTeamRegistration).count() == 0
+    finally:
+        db.close()
+
