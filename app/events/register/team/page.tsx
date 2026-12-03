@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useMemo, useState } from "react";
+import React, { useEffect, useState } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { eventsApi } from "@/lib/api/events";
 import { teamsApi } from "@/lib/api/teams";
