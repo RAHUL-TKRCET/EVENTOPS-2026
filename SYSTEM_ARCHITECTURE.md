@@ -378,3 +378,67 @@ After authentication, the participant workspace loads the authenticated User's p
 ### 9.5 Required architecture acceptance
 
 Verify same-user multi-event enrollment, second-device ownership proof, same-event duplicate handling, privileged-role preservation, cross-event denial, participant-owned dashboard data, email failure/retry, and concurrent idempotency. Record CI, deployment, and live acceptance separately; this logical design is not implementation evidence.
+
+
+## 10. Event-configurable participant and team registration (decision 2026-12-03)
+
+**Approved product decision:** Each event independently configures which participant entry modes it accepts: individual registration, team registration, or both. This is an event policy, not a platform-wide toggle. The public registration route remains the entry point and must render the correct experience from the selected event's backend-provided registration configuration.
+
+### 10.1 Registration mode
+
+The logical event setting is:
+
+- `INDIVIDUAL`: each person registers as an individual participant; do not create a Team merely to represent an individual.
+- `TEAM`: a team captain initiates a team entry; the event's team-size and roster rules apply.
+- `BOTH`: the visitor explicitly chooses individual or team entry. The individual path remains a valid standalone participant enrollment; the team path creates a team entry.
+
+The backend is authoritative. The frontend must not assume a default mode when configuration is missing or invalid; it must show registration unavailable and direct the visitor to the organizer.
+
+Optional event-level constraints may include minimum and maximum team size, whether a captain counts toward the size, roster completion deadline, and whether organizer approval is required. These are policy fields to be specified and validated by the backend, not hard-coded frontend constants.
+
+### 10.2 Identity, event membership, and team membership are distinct
+
+- `User` is the platform-wide person/account.
+- `EventMember` is that person's enrollment in one event.
+- `Team` is a team entry within one event.
+- `TeamMember` links a person/enrollment to a team roster and must be event-consistent.
+
+Every human participant in a team must have their own platform identity and an event-scoped `EventMember`; team membership must not replace identity or event enrollment. A team captain is a participant with a team-management responsibility, not a privileged platform role. Team membership never grants access to another event.
+
+Current schema audit finding (main, 2026-12-03): `Event` has no registration-mode or team-size policy fields; `Team` is currently shaped around hackathon project metadata and requires `project_title`, `project_domain`, and `qr_code_token`; `TeamMember` stores roster details but has no `user_id` link. Do not assume these existing models already support the complete registration lifecycle. Prefer compatible extensions to the existing models over duplicate registration tables, but inspect all call sites, migrations, constraints and existing records before proposing a migration.
+
+### 10.3 Proposed secure team-entry journey (requires confirmation)
+
+Recommended journey for `TEAM` and the team branch of `BOTH`:
+
+1. The captain enters their own participant details, team name, and the roster details required by the event.
+2. The captain completes the six-digit email OTP flow for their own email.
+3. The backend creates or reuses the captain's `User`, creates the captain's `EventMember`, creates the event-scoped `Team`, and records the captain's `TeamMember` association as one idempotent workflow.
+4. Other roster members receive invitations to verify their own email addresses and claim/link their own participant identities. Do not let the captain's OTP verify ownership of other members' email addresses.
+5. Each verified member is linked to their own `User`, `EventMember`, and `TeamMember` association. Team completeness/status is computed from event rules and verified roster state.
+6. The participant dashboard displays the person's own event enrollment and team relationship, with captain-only actions enforced by backend permissions.
+
+This is a recommended design, not yet a confirmed detailed policy. The project owner must decide whether every member must individually claim/verify, or whether the organizer permits captain-submitted unverified roster entries. If unverified roster entries are allowed, they must remain explicitly pending and must not create or link a User identity.
+
+### 10.4 Public registration interface contract
+
+- The page continues to identify itself as **Participant Registration**, never participant login.
+- For `INDIVIDUAL`, show the participant details form and six-digit email verification.
+- For `TEAM`, show a team registration path with captain details, team name, and roster collection based on event constraints; captain OTP verifies only the captain.
+- For `BOTH`, show a clear choice between **Register as an individual** and **Register as a team** before rendering the corresponding form.
+- Show event-provided team-size rules and required fields before submission.
+- Preserve the event portal return link and event identity.
+- After OTP verification, show the actual persisted result: individual registration, team created with roster pending, or team registration complete. Do not claim all members are registered merely because the captain submitted their names.
+- Existing participant login remains a separate later action. An authenticated participant may use their verified session for their own enrollment, but a session does not verify other roster members.
+- Unknown/missing registration configuration fails closed with an organizer-facing message.
+
+### 10.5 Security and consistency invariants
+
+- OTP is per person/email; one member's OTP cannot verify another member.
+- A team and every TeamMember must belong to the same Event.
+- Each team participant has at most one event enrollment for that event and cannot be attached by an unverified email match.
+- A team captain cannot grant another person account access or change their role.
+- Team size, roster edits, duplicate membership and team captain transfer are validated server-side.
+- Retries and concurrent requests must not create duplicate Users, EventMembers, Teams, TeamMembers, invitations or email side effects.
+- Team-only, individual-only and both-mode events must be tested, including closed/draft events and missing/invalid policy.
+- No production schema, RLS, grants, or policy changes are authorized by this documentation decision. Any migration requires separate review, staging validation, and explicit approval.
