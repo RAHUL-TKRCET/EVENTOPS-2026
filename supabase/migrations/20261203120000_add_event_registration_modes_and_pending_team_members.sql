@@ -34,8 +34,8 @@ BEGIN
         AND max_team_size <= 100
       );
   END IF;
-END
-$$;
+END;
+$;
 
 ALTER TABLE public.team_members
   ADD COLUMN IF NOT EXISTS user_id varchar(64) NULL
