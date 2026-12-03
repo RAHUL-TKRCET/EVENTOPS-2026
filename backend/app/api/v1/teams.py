@@ -273,6 +273,30 @@ def start_team_roster_claim(
     already claimed, or the submitted address does not match.
     """
     email = str(payload.email).strip().lower()
+    now = datetime.now(timezone.utc)
+    client_ip = request.client.host if request.client else "unknown"
+    email_digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
+    ip_window = max(1, settings.PUBLIC_REGISTRATION_IP_WINDOW_MINUTES)
+    email_window = max(1, settings.PUBLIC_REGISTRATION_EMAIL_WINDOW_MINUTES)
+    ip_attempts = db.query(AuditLog).filter(
+        AuditLog.action == "TEAM_ROSTER_CLAIM_ATTEMPT",
+        AuditLog.ip_address == client_ip,
+        AuditLog.created_at >= now - timedelta(minutes=ip_window),
+    ).count()
+    email_attempts = db.query(AuditLog).filter(
+        AuditLog.action == "TEAM_ROSTER_CLAIM_ATTEMPT",
+        AuditLog.resource_id == email_digest,
+        AuditLog.created_at >= now - timedelta(minutes=email_window),
+    ).count()
+    if ip_attempts >= max(1, settings.PUBLIC_REGISTRATION_IP_LIMIT) or email_attempts >= max(1, settings.PUBLIC_REGISTRATION_EMAIL_LIMIT):
+        raise HTTPException(status_code=429, detail="Too many verification attempts. Wait before trying again.")
+    db.add(AuditLog(
+        user_id=None, user_role="ANONYMOUS", action="TEAM_ROSTER_CLAIM_ATTEMPT",
+        resource_type="ParticipantTeamRosterClaim", resource_id=email_digest,
+        ip_address=client_ip, metadata_json={"emailHash": email_digest},
+    ))
+    db.commit()
+
     entry = db.query(ParticipantTeamRosterEntry).filter(
         ParticipantTeamRosterEntry.id == payload.rosterEntryId,
         ParticipantTeamRosterEntry.email.ilike(email),
@@ -307,6 +331,7 @@ def start_team_roster_claim(
             last_sent = last_sent.replace(tzinfo=timezone.utc)
         if (now - last_sent).total_seconds() < cooldown:
             raise HTTPException(status_code=429, detail="A verification code was sent recently. Wait before requesting another.")
+        latest.consumed_at = now
 
     challenge_id = f"otp-{uuid.uuid4().hex}"
     code = f"{secrets.randbelow(1_000_000):06d}"
