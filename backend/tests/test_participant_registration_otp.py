@@ -41,6 +41,8 @@ def registration_env(monkeypatch):
                         lambda email, name, code, event_name, event_id, expires: sent["codes"].append(code))
     monkeypatch.setattr(auth_module, "send_participant_credentials",
                         lambda *args: sent["credentials"].append(args))
+    monkeypatch.setattr(teams_module, "send_participant_credentials",
+                        lambda *args: sent["credentials"].append(args))
     client = TestClient(app)
     yield client, Session, engine, sent
     app.dependency_overrides.clear()
