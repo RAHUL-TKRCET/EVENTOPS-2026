@@ -102,6 +102,7 @@ CREATE TABLE IF NOT EXISTS participant_registration_challenges (
     name VARCHAR(255) NOT NULL,
     phone VARCHAR(50),
     organization_or_school VARCHAR(100),
+    purpose VARCHAR(32) NOT NULL DEFAULT 'REGISTRATION',
     request_ip VARCHAR(45),
     attempts INT NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -140,6 +141,13 @@ CREATE TABLE IF NOT EXISTS participant_team_roster_entries (
 
 CREATE INDEX IF NOT EXISTS participant_team_roster_email_idx
     ON participant_team_roster_entries(email);
+
+ALTER TABLE participant_registration_challenges
+    ADD COLUMN IF NOT EXISTS roster_entry_id VARCHAR(64)
+    REFERENCES participant_team_roster_entries(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS participant_reg_claim_lookup_idx
+    ON participant_registration_challenges(purpose, roster_entry_id, created_at DESC);
 
 -- 5. Rounds & Evaluation Stages
 CREATE TABLE IF NOT EXISTS rounds (
