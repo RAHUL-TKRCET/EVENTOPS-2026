@@ -6,6 +6,7 @@ from typing import List, Optional
 from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 from app.core.database import get_db
 from app.core.config import settings
 from app.core.email import EmailDeliveryError, send_participant_registration_otp, send_participant_credentials
@@ -164,6 +165,17 @@ def create_participant_team_registration(
         seen.add(email)
         normalized.append((item.name.strip(), email))
 
+    if normalized:
+        already_listed = db.query(ParticipantTeamRosterEntry.id).join(
+            ParticipantTeamRegistration,
+            ParticipantTeamRegistration.id == ParticipantTeamRosterEntry.team_registration_id,
+        ).filter(
+            ParticipantTeamRegistration.event_id == event.id,
+            func.lower(ParticipantTeamRosterEntry.email).in_([email for _, email in normalized]),
+        ).first()
+        if already_listed:
+            raise HTTPException(status_code=409, detail="One or more roster emails are already listed on another team for this event.")
+
     total_size = len(normalized) + 1
     minimum = max(1, int(event.min_team_size or 1))
     maximum = max(minimum, int(event.max_team_size or 5))
@@ -178,9 +190,9 @@ def create_participant_team_registration(
         current_roster = db.query(ParticipantTeamRosterEntry).filter(
             ParticipantTeamRosterEntry.team_registration_id == existing.id
         ).order_by(ParticipantTeamRosterEntry.created_at.asc()).all()
-        submitted = {(normalized_captain_email, actor.name.strip(), "VERIFIED")}
-        submitted.update((email, name, "PENDING") for name, email in normalized)
-        persisted = {(row.email.lower(), row.name, row.status) for row in current_roster}
+        submitted = {(normalized_captain_email, actor.name.strip())}
+        submitted.update((email, name) for name, email in normalized)
+        persisted = {(row.email.lower(), row.name) for row in current_roster}
         if submitted != persisted or existing.name != payload.name.strip():
             raise HTTPException(status_code=409, detail="A team registration already exists for this captain. Contact the organizer to change its roster.")
         return ParticipantTeamRegistrationResponse(
@@ -427,7 +439,11 @@ def verify_team_roster_claim(
         EventMember.event_id == event.id,
         EventMember.email.ilike(email),
     ).with_for_update().first()
-    if member and (member.role != "PARTICIPANT" or (member.user_id and member.user_id != user.id)):
+    if member and (
+        member.role != "PARTICIPANT"
+        or (member.user_id and member.user_id != user.id)
+        or (member.status or "").upper() != "ACTIVE"
+    ):
         db.rollback()
         raise HTTPException(status_code=409, detail="This event enrollment cannot be linked to the roster entry.")
     if member is None:
