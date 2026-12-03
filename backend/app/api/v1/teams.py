@@ -1,12 +1,18 @@
 import uuid
+import hashlib
+import hmac
+import secrets
 from typing import List, Optional
 from datetime import datetime, timezone
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
+from app.core.config import settings
+from app.core.email import EmailDeliveryError, send_participant_registration_otp
+from app.core.security import get_password_hash
 from app.core.security import generate_qr_token
 from app.core.events import manager as realtime_manager
-from app.models.entities import Team, TeamMember, AttendanceRecord, Venue, Bench, User, Event, Judge, EventMember, ParticipantTeamRegistration, ParticipantTeamRosterEntry, AuditLog
+from app.models.entities import Team, TeamMember, AttendanceRecord, Venue, Bench, User, Event, Judge, EventMember, ParticipantTeamRegistration, ParticipantTeamRosterEntry, ParticipantRegistrationChallenge, AuditLog
 from app.schemas.entities import (
     TeamCreate,
     TeamResponse,
@@ -18,6 +24,7 @@ from app.schemas.entities import (
     ParticipantTeamRegistrationResponse,
     ParticipantTeamRosterResponse,
 )
+from app.schemas.auth import TeamRosterClaimStartRequest, TeamRosterClaimStartResponse, TeamRosterClaimVerifyRequest, TeamRosterClaimVerifyResponse
 from app.api.deps import get_current_user
 from app.api.v1.events import _active_role, require_event_scope
 
@@ -233,6 +240,248 @@ def create_participant_team_registration(
         id=team.id, eventId=team.event_id, name=team.name, status=team.status,
         roster=[ParticipantTeamRosterResponse(id=row.id, name=row.name, email=row.email, status=row.status) for row in roster],
         createdAt=team.created_at.isoformat() if team.created_at else None,
+    )
+
+
+
+def _team_claim_code_hash(challenge_id: str, email: str, event_id: str, code: str) -> str:
+    message = f"{challenge_id}:{email}:{event_id}:{code}".encode("utf-8")
+    return hmac.new(settings.JWT_SECRET.encode("utf-8"), message, hashlib.sha256).hexdigest()
+
+
+@router.post("/registration/claim", response_model=TeamRosterClaimStartResponse, status_code=status.HTTP_202_ACCEPTED)
+def start_team_roster_claim(
+    payload: TeamRosterClaimStartRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+):
+    """Send an OTP only to the address already recorded in a pending roster slot.
+
+    The response is deliberately the same when the slot does not exist, is
+    already claimed, or the submitted address does not match.
+    """
+    email = str(payload.email).strip().lower()
+    entry = db.query(ParticipantTeamRosterEntry).filter(
+        ParticipantTeamRosterEntry.id == payload.rosterEntryId,
+        ParticipantTeamRosterEntry.email.ilike(email),
+        ParticipantTeamRosterEntry.status == "PENDING",
+        ParticipantTeamRosterEntry.user_id.is_(None),
+    ).first()
+    generic = TeamRosterClaimStartResponse(
+        challengeId=None,
+        expiresInSeconds=max(1, settings.PARTICIPANT_REGISTRATION_OTP_TTL_MINUTES) * 60,
+        message="If the roster entry is eligible, a six-digit verification code has been sent to its registered email address.",
+    )
+    if not entry:
+        return generic
+
+    team = db.query(ParticipantTeamRegistration).filter(
+        ParticipantTeamRegistration.id == entry.team_registration_id
+    ).first()
+    event = db.query(Event).filter(Event.id == team.event_id).first() if team else None
+    if not team or not event or (event.status or "").upper() not in {"PUBLISHED", "UPCOMING", "LIVE"}:
+        return generic
+
+    now = datetime.now(timezone.utc)
+    latest = db.query(ParticipantRegistrationChallenge).filter(
+        ParticipantRegistrationChallenge.purpose == "TEAM_CLAIM",
+        ParticipantRegistrationChallenge.roster_entry_id == entry.id,
+        ParticipantRegistrationChallenge.consumed_at.is_(None),
+    ).order_by(ParticipantRegistrationChallenge.created_at.desc()).first()
+    cooldown = max(1, settings.PARTICIPANT_REGISTRATION_OTP_RESEND_SECONDS)
+    if latest:
+        last_sent = latest.last_sent_at
+        if last_sent.tzinfo is None:
+            last_sent = last_sent.replace(tzinfo=timezone.utc)
+        if (now - last_sent).total_seconds() < cooldown:
+            raise HTTPException(status_code=429, detail="A verification code was sent recently. Wait before requesting another.")
+
+    challenge_id = f"otp-{uuid.uuid4().hex}"
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    ttl = max(1, settings.PARTICIPANT_REGISTRATION_OTP_TTL_MINUTES)
+    challenge = ParticipantRegistrationChallenge(
+        id=challenge_id,
+        event_id=event.id,
+        email=email,
+        code_hash=_team_claim_code_hash(challenge_id, email, event.id, code),
+        name=entry.name,
+        purpose="TEAM_CLAIM",
+        roster_entry_id=entry.id,
+        request_ip=request.client.host if request.client else "unknown",
+        attempts=0,
+        created_at=now,
+        last_sent_at=now,
+        expires_at=now + timedelta(minutes=ttl),
+    )
+    db.add(challenge)
+    try:
+        db.flush()
+        send_participant_registration_otp(email, entry.name, code, event.name, event.id, ttl)
+        db.add(AuditLog(
+            organization_id=event.organization_id,
+            event_id=event.id,
+            user_id=None,
+            user_role="ANONYMOUS",
+            action="TEAM_ROSTER_CLAIM_OTP_SENT",
+            resource_type="ParticipantTeamRosterEntry",
+            resource_id=entry.id,
+            ip_address=request.client.host if request.client else None,
+            metadata_json={"delivery": "accepted"},
+        ))
+        db.commit()
+    except EmailDeliveryError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Email verification is temporarily unavailable. No roster claim was completed.") from exc
+    except Exception:
+        db.rollback()
+        raise
+    return TeamRosterClaimStartResponse(
+        challengeId=challenge.id,
+        expiresInSeconds=ttl * 60,
+        message=generic.message,
+    )
+
+
+@router.post("/registration/claim/verify", response_model=TeamRosterClaimVerifyResponse)
+def verify_team_roster_claim(
+    payload: TeamRosterClaimVerifyRequest,
+    db: Session = Depends(get_db),
+):
+    """Verify the roster member's own email, then link/create only that member."""
+    email = str(payload.email).strip().lower()
+    now = datetime.now(timezone.utc)
+    challenge = db.query(ParticipantRegistrationChallenge).filter(
+        ParticipantRegistrationChallenge.id == payload.challengeId,
+        ParticipantRegistrationChallenge.email == email,
+        ParticipantRegistrationChallenge.purpose == "TEAM_CLAIM",
+        ParticipantRegistrationChallenge.roster_entry_id == payload.rosterEntryId,
+    ).with_for_update().first()
+    if not challenge or challenge.consumed_at is not None:
+        raise HTTPException(status_code=400, detail="The verification code is invalid or has already been used.")
+
+    expires_at = challenge.expires_at
+    if expires_at.tzinfo is None:
+        expires_at = expires_at.replace(tzinfo=timezone.utc)
+    if expires_at <= now:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=400, detail="The verification code has expired.")
+
+    max_attempts = max(1, settings.PARTICIPANT_REGISTRATION_OTP_MAX_ATTEMPTS)
+    if challenge.attempts >= max_attempts:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=429, detail="Too many incorrect codes. Request a new verification code.")
+    expected = _team_claim_code_hash(challenge.id, email, challenge.event_id, payload.code)
+    if not hmac.compare_digest(challenge.code_hash, expected):
+        challenge.attempts += 1
+        locked = challenge.attempts >= max_attempts
+        if locked:
+            challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=429 if locked else 400, detail="The verification code is invalid or has expired.")
+
+    entry = db.query(ParticipantTeamRosterEntry).filter(
+        ParticipantTeamRosterEntry.id == payload.rosterEntryId,
+        ParticipantTeamRosterEntry.email.ilike(email),
+        ParticipantTeamRosterEntry.status == "PENDING",
+        ParticipantTeamRosterEntry.user_id.is_(None),
+    ).with_for_update().first()
+    if not entry:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=409, detail="This roster entry is no longer available to claim.")
+    team = db.query(ParticipantTeamRegistration).filter(
+        ParticipantTeamRegistration.id == entry.team_registration_id
+    ).with_for_update().first()
+    event = db.query(Event).filter(Event.id == challenge.event_id).with_for_update().first()
+    if not team or not event or team.event_id != event.id:
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=404, detail="The team registration could not be found.")
+
+    user = db.query(User).filter(User.email.ilike(email)).with_for_update().first()
+    if user and user.role != "PARTICIPANT":
+        challenge.consumed_at = now
+        db.commit()
+        raise HTTPException(status_code=409, detail="This account cannot be linked through participant registration.")
+    is_new_user = user is None
+    temporary_password = None
+    if is_new_user:
+        temporary_password = secrets.token_urlsafe(18)
+        user = User(
+            id=f"usr-{uuid.uuid4().hex[:12]}",
+            name=entry.name,
+            email=email,
+            password_hash=get_password_hash(temporary_password),
+            role="PARTICIPANT",
+            organization_id=None,
+            email_verified_at=now,
+        )
+        db.add(user)
+        db.flush()
+    else:
+        user.email_verified_at = now
+
+    member = db.query(EventMember).filter(
+        EventMember.event_id == event.id,
+        EventMember.email.ilike(email),
+    ).with_for_update().first()
+    if member and (member.role != "PARTICIPANT" or (member.user_id and member.user_id != user.id)):
+        db.rollback()
+        raise HTTPException(status_code=409, detail="This event enrollment cannot be linked to the roster entry.")
+    if member is None:
+        member = EventMember(
+            id=f"mem-{uuid.uuid4().hex[:12]}",
+            event_id=event.id,
+            user_id=user.id,
+            name=user.name,
+            email=email,
+            role="PARTICIPANT",
+            status="ACTIVE",
+            added_by=team.captain_user_id,
+        )
+        db.add(member)
+    else:
+        member.user_id = user.id
+        member.status = "ACTIVE"
+
+    try:
+        db.flush()
+        if is_new_user:
+            send_participant_credentials(email, entry.name, email, temporary_password, event.name, event.id)
+        entry.user_id = user.id
+        entry.status = "VERIFIED"
+        entry.claimed_at = now
+        pending_count = db.query(ParticipantTeamRosterEntry).filter(
+            ParticipantTeamRosterEntry.team_registration_id == team.id,
+            ParticipantTeamRosterEntry.status == "PENDING",
+        ).count()
+        if pending_count == 1:
+            team.status = "ACTIVE"
+        challenge.consumed_at = now
+        db.add(AuditLog(
+            organization_id=event.organization_id,
+            event_id=event.id,
+            user_id=user.id,
+            user_role="PARTICIPANT",
+            action="TEAM_ROSTER_MEMBER_CLAIMED",
+            resource_type="ParticipantTeamRosterEntry",
+            resource_id=entry.id,
+            metadata_json={"emailVerification": "accepted", "emailDelivery": "accepted" if is_new_user else "not-required"},
+        ))
+        db.commit()
+    except EmailDeliveryError as exc:
+        db.rollback()
+        raise HTTPException(status_code=503, detail="Login email delivery failed. The roster claim was not completed; request a new code later.") from exc
+    except Exception:
+        db.rollback()
+        raise
+
+    return TeamRosterClaimVerifyResponse(
+        status="VERIFIED",
+        emailStatus="sent" if is_new_user else "existing",
+        message="Your team roster entry is verified and linked to your participant account.",
     )
 
 @router.get("", response_model=List[TeamResponse])
