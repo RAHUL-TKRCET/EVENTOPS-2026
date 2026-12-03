@@ -73,10 +73,20 @@ function toEventLoginRoute(eventId: string): string {
 }
 
 
+function toLocalDateTimeInput(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return localDate.toISOString().slice(0, 16);
+}
+
 function EventSettingsForm({ event, onSaved }: { event: EventItem; onSaved: (event: EventItem) => void }) {
   const [name, setName] = useState(event.name);
   const [description, setDescription] = useState(event.description || "");
   const [location, setLocation] = useState(event.location || "");
+  const [startDate, setStartDate] = useState(() => toLocalDateTimeInput(event.startDate));
+  const [endDate, setEndDate] = useState(() => toLocalDateTimeInput(event.endDate));
+  const [registrationDeadline, setRegistrationDeadline] = useState(() => toLocalDateTimeInput(event.registrationDeadline));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -84,16 +94,38 @@ function EventSettingsForm({ event, onSaved }: { event: EventItem; onSaved: (eve
     setName(event.name);
     setDescription(event.description || "");
     setLocation(event.location || "");
-  }, [event.id, event.name, event.description, event.location]);
+    setStartDate(toLocalDateTimeInput(event.startDate));
+    setEndDate(toLocalDateTimeInput(event.endDate));
+    setRegistrationDeadline(toLocalDateTimeInput(event.registrationDeadline));
+  }, [event.id, event.name, event.description, event.location, event.startDate, event.endDate, event.registrationDeadline]);
   const save = async (formEvent: React.FormEvent<HTMLFormElement>) => {
     formEvent.preventDefault();
     setBusy(true); setError(""); setNotice("");
     try {
-      const updated = await eventsApi.update(event.id, { name, description, location });
+      const start = new Date(startDate);
+      const end = new Date(endDate);
+      const deadline = new Date(registrationDeadline);
+      if ([start, end, deadline].some((date) => Number.isNaN(date.getTime()))) {
+        throw new Error("Enter valid start, end, and registration deadline dates.");
+      }
+      if (end <= start) {
+        throw new Error("The event end date and time must be after the start.");
+      }
+      if (deadline > start) {
+        throw new Error("The registration deadline must be on or before the event start.");
+      }
+      const updated = await eventsApi.update(event.id, {
+        name,
+        description,
+        location,
+        startDate: start.toISOString(),
+        endDate: end.toISOString(),
+        registrationDeadline: deadline.toISOString(),
+      });
       onSaved(updated);
-      setNotice("Event settings saved to the backend.");
+      setNotice("Event settings and dates saved to the backend.");
     } catch (saveError) {
-      setError(classifyFailure(saveError).message);
+      setError(saveError instanceof Error ? saveError.message : classifyFailure(saveError).message);
     } finally {
       setBusy(false);
     }
@@ -105,7 +137,12 @@ function EventSettingsForm({ event, onSaved }: { event: EventItem; onSaved: (eve
       <Input label="Event name" value={name} onChange={(event) => setName(event.target.value)} required />
       <Textarea label="Description" value={description} onChange={(event) => setDescription(event.target.value)} />
       <Input label="Location" value={location} onChange={(event) => setLocation(event.target.value)} />
-      <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-amber-200">Only fields supported by the backend update endpoint can be saved. Branding, access flags, and other settings remain unavailable until their write APIs exist.</div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Input label="Event start date & time" type="datetime-local" value={startDate} onChange={(event) => setStartDate(event.target.value)} required />
+        <Input label="Event end date & time" type="datetime-local" value={endDate} min={startDate || undefined} onChange={(event) => setEndDate(event.target.value)} required />
+        <Input label="Registration deadline" type="datetime-local" value={registrationDeadline} max={startDate || undefined} onChange={(event) => setRegistrationDeadline(event.target.value)} required />
+      </div>
+      <p className="text-xs text-slate-400">Dates are shown in your browser’s local time zone and saved as timezone-aware timestamps. Changing event dates does not automatically move existing round or time-slot schedules.</p>
       <Button type="submit" variant="primary" disabled={busy}>{busy ? "Saving…" : "Save event settings"}</Button>
     </form>
   );
