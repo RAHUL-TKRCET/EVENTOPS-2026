@@ -51,6 +51,7 @@ class User(Base):
     role = Column(String(32), nullable=False)
     avatar_url = Column(String(500), nullable=True)
     organization_id = Column(String(64), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True)
+    email_verified_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
@@ -222,6 +223,32 @@ class Bench(Base):
     has_power = Column(Boolean, default=True)
     has_ethernet = Column(Boolean, default=True)
     assigned_team_id = Column(String(64), nullable=True)
+
+
+class ParticipantTeamRegistration(Base):
+    """Participant-facing team signup, separate from project/judging Team records."""
+    __tablename__ = "participant_team_registrations"
+
+    id = Column(String(64), primary_key=True)
+    event_id = Column(String(64), ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True)
+    captain_user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    status = Column(String(32), nullable=False, default="PENDING")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ParticipantTeamRosterEntry(Base):
+    """A named team roster slot; pending entries are not accounts or enrollments."""
+    __tablename__ = "participant_team_roster_entries"
+
+    id = Column(String(64), primary_key=True)
+    team_registration_id = Column(String(64), ForeignKey("participant_team_registrations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    name = Column(String(255), nullable=False)
+    email = Column(String(255), nullable=False, index=True)
+    status = Column(String(32), nullable=False, default="PENDING")
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
 class Team(Base):
