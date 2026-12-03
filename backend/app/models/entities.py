@@ -136,6 +136,8 @@ class ParticipantRegistrationChallenge(Base):
     name = Column(String(255), nullable=False)
     phone = Column(String(50), nullable=True)
     organization_or_school = Column(String(100), nullable=True)
+    purpose = Column(String(32), nullable=False, default="REGISTRATION")
+    roster_entry_id = Column(String(64), ForeignKey("participant_team_roster_entries.id", ondelete="CASCADE"), nullable=True, index=True)
     request_ip = Column(String(45), nullable=True)
     attempts = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
