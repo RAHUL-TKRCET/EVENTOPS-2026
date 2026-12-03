@@ -757,7 +757,7 @@ def list_my_participant_team_registrations(
 
     teams_by_id = {team.id: team for team in [*captain_teams, *member_teams]}
     result = []
-    for team in sorted(teams_by_id.values(), key=lambda item: item.created_at or datetime.min.replace(tzinfo=timezone.utc), reverse=True):
+    for team in sorted(teams_by_id.values(), key=lambda item: str(item.created_at or ""), reverse=True):
         event = db.query(Event).filter(Event.id == team.event_id).first()
         roster = db.query(ParticipantTeamRosterEntry).filter(
             ParticipantTeamRosterEntry.team_registration_id == team.id
