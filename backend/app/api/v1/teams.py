@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.config import settings
-from app.core.email import EmailDeliveryError, send_participant_registration_otp
+from app.core.email import EmailDeliveryError, send_participant_registration_otp, send_participant_credentials
 from app.core.security import get_password_hash
 from app.core.security import generate_qr_token
 from app.core.events import manager as realtime_manager
@@ -268,7 +268,7 @@ def start_team_roster_claim(
         ParticipantTeamRosterEntry.user_id.is_(None),
     ).first()
     generic = TeamRosterClaimStartResponse(
-        challengeId=None,
+        challengeId=f"no-op-{uuid.uuid4().hex}",
         expiresInSeconds=max(1, settings.PARTICIPANT_REGISTRATION_OTP_TTL_MINUTES) * 60,
         message="If the roster entry is eligible, a six-digit verification code has been sent to its registered email address.",
     )
@@ -457,7 +457,7 @@ def verify_team_roster_claim(
             ParticipantTeamRosterEntry.team_registration_id == team.id,
             ParticipantTeamRosterEntry.status == "PENDING",
         ).count()
-        if pending_count == 1:
+        if pending_count == 0:
             team.status = "ACTIVE"
         challenge.consumed_at = now
         db.add(AuditLog(
