@@ -363,3 +363,122 @@ def test_team_roster_rejects_unverified_captain(registration_env):
     finally:
         db.close()
 
+
+
+def test_pending_team_member_claims_with_own_otp_and_gets_event_enrollment(registration_env):
+    client, Session, engine, sent = registration_env
+    seed_event(Session)
+    captain_email = "claim.captain@example.com"
+    db = Session()
+    try:
+        event = db.query(Event).filter_by(id="evt-otp").one()
+        event.registration_mode = "TEAM"
+        event.min_team_size = 2
+        event.max_team_size = 3
+        db.commit()
+    finally:
+        db.close()
+
+    captain_challenge = start(client, captain_email)
+    captain_verified = verify(client, captain_challenge, captain_email, sent["codes"][-1])
+    assert captain_verified.status_code == 200, captain_verified.text
+    captain_password = sent["credentials"][-1][3]
+    captain_login = client.post("/api/v1/auth/login", json={
+        "email": captain_email, "password": captain_password, "role": "PARTICIPANT",
+    })
+    assert captain_login.status_code == 200
+    captain_token = captain_login.json()["accessToken"]
+    created = client.post("/api/v1/teams/registration", headers={
+        "Authorization": f"Bearer {captain_token}",
+    }, json={
+        "eventId": "evt-otp",
+        "name": "Claim Flow Team",
+        "members": [{"name": "Claiming Member", "email": "claim.member@example.com"}],
+    })
+    assert created.status_code == 201, created.text
+    pending = next(row for row in created.json()["roster"] if row["email"] == "claim.member@example.com")
+    assert pending["status"] == "PENDING"
+
+    started = client.post("/api/v1/teams/registration/claim", json={
+        "rosterEntryId": pending["id"],
+        "email": "claim.member@example.com",
+    })
+    assert started.status_code == 202, started.text
+    claim_challenge = started.json()["challengeId"]
+    member_code = sent["codes"][-1]
+    verified = client.post("/api/v1/teams/registration/claim/verify", json={
+        "challengeId": claim_challenge,
+        "rosterEntryId": pending["id"],
+        "email": "claim.member@example.com",
+        "code": member_code,
+    })
+    assert verified.status_code == 200, verified.text
+    assert verified.json()["status"] == "VERIFIED"
+    assert verified.json()["emailStatus"] == "sent"
+
+    db = Session()
+    try:
+        member_user = db.query(User).filter(User.email == "claim.member@example.com").one()
+        enrollment = db.query(EventMember).filter_by(
+            event_id="evt-otp", user_id=member_user.id, role="PARTICIPANT"
+        ).one()
+        team = db.query(ParticipantTeamRegistration).filter_by(id=created.json()["id"]).one()
+        entry = db.query(ParticipantTeamRosterEntry).filter_by(id=pending["id"]).one()
+        assert member_user.email_verified_at is not None
+        assert enrollment.status == "ACTIVE"
+        assert entry.user_id == member_user.id and entry.status == "VERIFIED"
+        assert entry.claimed_at is not None
+        assert team.status == "ACTIVE"
+    finally:
+        db.close()
+
+
+def test_roster_claim_code_cannot_be_used_for_another_roster_entry(registration_env):
+    client, Session, engine, sent = registration_env
+    seed_event(Session)
+    captain_email = "claim.scope.captain@example.com"
+    db = Session()
+    try:
+        event = db.query(Event).filter_by(id="evt-otp").one()
+        event.registration_mode = "TEAM"
+        event.min_team_size = 3
+        event.max_team_size = 3
+        db.commit()
+    finally:
+        db.close()
+    challenge = start(client, captain_email)
+    assert verify(client, challenge, captain_email, sent["codes"][-1]).status_code == 200
+    captain_password = sent["credentials"][-1][3]
+    login = client.post("/api/v1/auth/login", json={
+        "email": captain_email, "password": captain_password, "role": "PARTICIPANT",
+    })
+    token = login.json()["accessToken"]
+    created = client.post("/api/v1/teams/registration", headers={
+        "Authorization": f"Bearer {token}",
+    }, json={
+        "eventId": "evt-otp", "name": "Two Member Team",
+        "members": [
+            {"name": "Member A", "email": "member.a@example.com"},
+            {"name": "Member B", "email": "member.b@example.com"},
+        ],
+    })
+    assert created.status_code == 201, created.text
+    entries = {row["email"]: row["id"] for row in created.json()["roster"]}
+    started = client.post("/api/v1/teams/registration/claim", json={
+        "rosterEntryId": entries["member.a@example.com"], "email": "member.a@example.com",
+    })
+    code = sent["codes"][-1]
+    wrong_entry = client.post("/api/v1/teams/registration/claim/verify", json={
+        "challengeId": started.json()["challengeId"],
+        "rosterEntryId": entries["member.b@example.com"],
+        "email": "member.a@example.com",
+        "code": code,
+    })
+    assert wrong_entry.status_code == 400
+    db = Session()
+    try:
+        assert db.query(User).filter(User.email == "member.a@example.com").count() == 0
+        assert db.query(EventMember).filter(EventMember.email == "member.a@example.com").count() == 0
+    finally:
+        db.close()
+
