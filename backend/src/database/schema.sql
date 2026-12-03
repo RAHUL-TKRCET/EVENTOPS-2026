@@ -92,6 +92,26 @@ CREATE TABLE IF NOT EXISTS event_members (
     UNIQUE(event_id, email)
 );
 
+-- 4c. Short-lived public participant email verification challenges
+CREATE TABLE IF NOT EXISTS participant_registration_challenges (
+    id VARCHAR(64) PRIMARY KEY,
+    event_id VARCHAR(64) NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    email VARCHAR(255) NOT NULL,
+    code_hash VARCHAR(64) NOT NULL,
+    name VARCHAR(255) NOT NULL,
+    phone VARCHAR(50),
+    organization_or_school VARCHAR(100),
+    request_ip VARCHAR(45),
+    attempts INT NOT NULL DEFAULT 0,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    last_sent_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
+    consumed_at TIMESTAMP WITH TIME ZONE
+);
+
+CREATE INDEX IF NOT EXISTS idx_participant_reg_challenge_lookup
+    ON participant_registration_challenges(event_id, email, created_at);
+
 -- 5. Rounds & Evaluation Stages
 CREATE TABLE IF NOT EXISTS rounds (
     id VARCHAR(64) PRIMARY KEY,
@@ -363,4 +383,5 @@ CREATE INDEX IF NOT EXISTS idx_evaluations_round_team ON evaluations(round_id, t
 CREATE INDEX IF NOT EXISTS idx_attendance_event ON attendance_records(event_id);
 CREATE INDEX IF NOT EXISTS idx_incidents_event ON incidents(event_id);
 CREATE INDEX IF NOT EXISTS idx_audit_logs_event ON audit_logs(event_id);
+CREATE INDEX IF NOT EXISTS idx_participant_reg_challenge_expiry ON participant_registration_challenges(expires_at);
 

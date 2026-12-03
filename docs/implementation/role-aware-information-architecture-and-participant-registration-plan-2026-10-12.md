@@ -329,3 +329,13 @@ The email match is not ownership proof. Do not auto-link based on email alone. U
 ### Implementation note
 
 Before coding, inspect the live repository's User/EventMember models, migrations, normalized-email behavior, registration and login APIs, email provider, and participant dashboard API. Confirm actual uniqueness constraints and legacy duplicate handling; do not assume email is globally unique until verified. No parallel registration table or production migration should be introduced without a model audit and the existing database/security approval gate.
+
+
+## Implementation checkpoint — six-digit OTP selected (2026-11-30)
+
+- Decision: public unauthenticated registration uses a six-digit email OTP for all submitted addresses, with a generic start response to avoid disclosing account existence.
+- A valid code is required before creating a new participant User or linking an existing User to the selected EventMember. Email equality alone is never proof.
+- Defaults: HMAC-SHA256 code digest (no raw OTP persistence), 10-minute expiry, five attempts, 60-second resend cooldown, three requests per email per hour, and the existing IP throttle.
+- Existing PARTICIPANT identity is reused; password, profile, global role and other event memberships remain unchanged. New users are created only after verification. Existing non-PARTICIPANT roles fail closed and are not modified.
+- The public registration UI now contains the OTP step. Backend CI and static export passed on PR #62 implementation head `9c0651c7b048e03ac6e1e4041947ff4690accd9d` (runs #46385516309 and #46385516392). PR #62 remains draft/open/unmerged/undeployed.
+- The challenge table and private Supabase migration are committed but not applied. Real SMTP, staging, browser and cross-device acceptance remain outstanding.

@@ -473,7 +473,7 @@ def test_delete_draft_rejects_published_event_and_generic_status_updates(client)
     assert update_response.status_code == 400
 
 
-def test_event_registration_persists_membership_and_returns_scoped_session(client):
+def test_event_registration_persists_membership_and_returns_account_wide_session(client):
     email, token, user_id, event_id = _create_participant_and_event(client)
     response = client.post(
         "/api/v1/auth/event-registration",
@@ -545,22 +545,63 @@ def test_event_registration_rejects_unpublished_or_closed_event(client):
     assert "deadline" in closed.json()["detail"].lower()
 
 
-def test_event_registration_scope_does_not_allow_cross_event_from_scoped_token(client):
-    _, token, _, event_a = _create_participant_and_event(client)
-    _, _, _, event_b = _create_participant_and_event(client)
-    scoped = client.post(
-        "/api/v1/auth/event-registration",
-        json={"eventId": event_a},
-        headers={"Authorization": f"Bearer {token}"},
-    )
-    assert scoped.status_code == 201, scoped.text
-    scoped_token = scoped.json()["session"]["accessToken"]
-    denied = client.post(
-        "/api/v1/auth/event-registration",
-        json={"eventId": event_b},
-        headers={"Authorization": f"Bearer {scoped_token}"},
-    )
-    assert denied.status_code == 403
+def test_participant_event_login_restores_account_wide_membership_access(client):
+    email, token, user_id, event_a = _create_participant_and_event(client)
+    enrollment = client.post("/api/v1/auth/event-registration", json={"eventId": event_a},
+                             headers={"Authorization": f"Bearer {token}"})
+    assert enrollment.status_code == 201, enrollment.text
+
+    logged_in = client.post("/api/v1/auth/event-login", json={
+        "eventId": event_a, "email": email,
+        "password": "A-strong-test-password-2026", "role": "PARTICIPANT",
+    })
+    assert logged_in.status_code == 200, logged_in.text
+    assert logged_in.json()["user"]["id"] == user_id
+    registrations = client.get("/api/v1/auth/event-registrations", headers={
+        "Authorization": f"Bearer {logged_in.json()['accessToken']}",
+    })
+    assert registrations.status_code == 200, registrations.text
+    assert [row["eventId"] for row in registrations.json()] == [event_a]
+
+
+def test_participant_can_register_for_multiple_events_with_one_identity(client):
+    email, token, user_id, event_a = _create_participant_and_event(client)
+    now = datetime.now(timezone.utc)
+    event_b = f"evt-{uuid.uuid4().hex[:10]}"
+    db = client.registration_test_session()
+    try:
+        db.add(Event(
+            id=event_b, name="Second Enrollment Event", type="HACKATHON",
+            status="PUBLISHED", start_date=now + timedelta(days=2),
+            end_date=now + timedelta(days=3),
+            registration_deadline=now + timedelta(days=1),
+        ))
+        db.commit()
+    finally:
+        db.close()
+
+    headers = {"Authorization": f"Bearer {token}"}
+    first = client.post("/api/v1/auth/event-registration", json={"eventId": event_a}, headers=headers)
+    second = client.post("/api/v1/auth/event-registration", json={"eventId": event_b}, headers=headers)
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["session"]["user"]["id"] == user_id
+    assert second.json()["session"]["user"]["id"] == user_id
+    # The participant session stays account-wide, so a fresh dashboard load can
+    # retrieve both persisted memberships rather than only the last event.
+    dashboard_token = second.json()["session"]["accessToken"]
+    listed = client.get("/api/v1/auth/event-registrations", headers={"Authorization": f"Bearer {dashboard_token}"})
+    assert listed.status_code == 200, listed.text
+    assert {row["eventId"] for row in listed.json()} == {event_a, event_b}
+    db = client.registration_test_session()
+    try:
+        assert db.query(User).filter(User.id == user_id).one().email == email
+        assert db.query(EventMember).filter(
+            EventMember.user_id == user_id,
+            EventMember.role == "PARTICIPANT",
+        ).count() == 2
+    finally:
+        db.close()
 
 
 def test_event_registration_status_and_list_only_show_own_memberships(client):
@@ -583,8 +624,9 @@ def test_event_registration_status_and_list_only_show_own_memberships(client):
     assert status_after.json()["registered"] is True
     assert status_after.json()["registrationId"] == created.json()["registrationId"]
     other_status = client.get(f"/api/v1/auth/event-registration/{event_b}", headers=scoped_headers)
-    assert other_status.status_code == 403
-    listed = client.get("/api/v1/auth/event-registrations", headers=headers)
+    assert other_status.status_code == 200
+    assert other_status.json()["registered"] is False
+    listed = client.get("/api/v1/auth/event-registrations", headers=scoped_headers)
     assert listed.status_code == 200
     assert [row["eventId"] for row in listed.json()] == [event_a]
 
@@ -599,12 +641,14 @@ def test_event_registration_rejects_cross_event_context_when_existing_member_tok
     )
     assert created.status_code == 201, created.text
     scoped_token = created.json()["session"]["accessToken"]
-    # A scoped session may not inspect or enroll against a different event ID.
+    # Participant sessions represent the platform identity. The API still
+    # returns no enrollment for an event the user has not joined.
     response = client.get(
         f"/api/v1/auth/event-registration/{event_b}",
         headers={"Authorization": f"Bearer {scoped_token}"},
     )
-    assert response.status_code == 403
+    assert response.status_code == 200
+    assert response.json()["registered"] is False
 
 def test_event_registration_status_does_not_leak_another_participants_record(client):
     _, token_a, _, event_id = _create_participant_and_event(client)
@@ -645,23 +689,37 @@ def _published_event_for_public_registration(client):
 def test_public_event_registration_creates_participant_and_membership_without_login(client, monkeypatch):
     event_id = _published_event_for_public_registration(client)
     delivered = []
+    issued = []
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+        lambda _email, _name, code, *_args: issued.append(code))
     monkeypatch.setattr(auth_module, "send_participant_credentials",
         lambda to_email, name, email, password, event_name, eid: delivered.append(
             {"to": to_email, "email": email, "password": password, "eventId": eid}
         ))
 
-    response = client.post("/api/v1/auth/public-event-registration", json={
-        "eventId": event_id, "name": "Public Participant",
-        "email": f"public-{uuid.uuid4().hex[:10]}@example.com",
+    email = f"public-{uuid.uuid4().hex[:10]}@example.com"
+    started = client.post("/api/v1/auth/public-event-registration", json={
+        "eventId": event_id, "name": "Public Participant", "email": email,
         "phone": "9999999999", "organizationOrSchool": "TKR College",
     })
-    assert response.status_code == 201, response.text
+    assert started.status_code == 202, started.text
+    assert len(issued) == 1 and issued[0].isdigit() and len(issued[0]) == 6
+    db = client.registration_test_session()
+    try:
+        assert db.query(User).filter(User.email == email).count() == 0
+        assert db.query(EventMember).filter(EventMember.event_id == event_id, EventMember.email == email).count() == 0
+    finally:
+        db.close()
+
+    response = client.post("/api/v1/auth/public-event-registration/verify", json={
+        "challengeId": started.json()["challengeId"], "eventId": event_id, "email": email, "code": issued[0],
+    })
+    assert response.status_code == 200, response.text
     body = response.json()
     assert body["eventId"] == event_id
     assert body["emailStatus"] == "sent"
     assert body["registrationId"]
-    assert len(delivered) == 1
-    assert delivered[0]["password"]
+    assert len(delivered) == 1 and delivered[0]["password"]
 
     db = client.registration_test_session()
     try:
@@ -684,7 +742,7 @@ def test_public_event_registration_rolls_back_when_email_delivery_is_unavailable
     event_id = _published_event_for_public_registration(client)
     def fail_delivery(*_args, **_kwargs):
         raise EmailDeliveryError("smtp not configured")
-    monkeypatch.setattr(auth_module, "send_participant_credentials", fail_delivery)
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp", fail_delivery)
     email = f"undelivered-{uuid.uuid4().hex[:10]}@example.com"
     response = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "Undelivered Participant", "email": email,
@@ -731,18 +789,29 @@ def test_public_event_registration_never_overwrites_existing_account(client, mon
     })
     assert existing.status_code == 201
     event_id = _published_event_for_public_registration(client)
-    called = []
-    monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args, **_kwargs: called.append(True))
-    response = client.post("/api/v1/auth/public-event-registration", json={
+    issued = []
+    credentials = []
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+        lambda _email, _name, code, *_args: issued.append(code))
+    monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args, **_kwargs: credentials.append(True))
+    started = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "Attempted Takeover", "email": user_email,
     })
-    assert response.status_code == 409
-    assert called == []
+    assert started.status_code == 202, started.text
+    assert len(issued) == 1
+    response = client.post("/api/v1/auth/public-event-registration/verify", json={
+        "challengeId": started.json()["challengeId"], "eventId": event_id, "email": user_email, "code": issued[0],
+    })
+    assert response.status_code == 200, response.text
+    assert response.json()["emailStatus"] == "existing"
+    assert credentials == []
     db = client.registration_test_session()
     try:
         user = db.query(User).filter(User.email == user_email).one()
         assert user.name == "Existing Participant"
-        assert db.query(EventMember).filter(EventMember.event_id == event_id, EventMember.email == user_email).count() == 0
+        assert db.query(EventMember).filter(
+            EventMember.event_id == event_id, EventMember.email == user_email, EventMember.user_id == user.id
+        ).count() == 1
     finally:
         db.close()
 
@@ -750,13 +819,13 @@ def test_public_event_registration_never_overwrites_existing_account(client, mon
 def test_public_event_registration_rate_limits_repeated_attempts(client, monkeypatch):
     event_id = _published_event_for_public_registration(client)
     monkeypatch.setattr(settings, "PUBLIC_REGISTRATION_IP_LIMIT", 1)
-    monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args, **_kwargs: None)
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp", lambda *_args, **_kwargs: None)
 
     first = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "First Public Participant",
         "email": f"first-{uuid.uuid4().hex[:10]}@example.com",
     })
-    assert first.status_code == 201, first.text
+    assert first.status_code == 202, first.text
 
     second = client.post("/api/v1/auth/public-event-registration", json={
         "eventId": event_id, "name": "Second Public Participant",

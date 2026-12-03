@@ -132,8 +132,7 @@ def register_team(payload: TeamCreate, db: Session = Depends(get_db), actor: Use
         raise HTTPException(status_code=404, detail="Event not found.")
     if _active_role(actor) != "PARTICIPANT":
         raise HTTPException(status_code=403, detail="Only authenticated participants can register teams.")
-    if getattr(actor, "active_event_id", None) != event.id:
-        raise HTTPException(status_code=403, detail="Team registration is outside the participant's active event.")
+    require_event_scope(event, actor, allow_participant=True)
     team_count = db.query(Team).filter(Team.event_id == payload.eventId).count()
     new_team_id = f"T{(team_count + 1):03d}"
     qr_token = generate_qr_token(new_team_id, payload.eventId)

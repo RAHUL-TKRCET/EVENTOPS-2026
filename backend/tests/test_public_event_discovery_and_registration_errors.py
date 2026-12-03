@@ -138,13 +138,20 @@ def test_public_registration_existing_account_preserves_identity_and_role(monkey
         finally:
             db.close()
 
-        response = client.post("/api/v1/auth/public-event-registration", json={
-            "eventId": "evt-existing-account",
-            "name": "Attempted Replacement",
-            "email": email,
+        import app.api.v1.auth as auth_module
+        issued = {}
+        monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+                            lambda _email, _name, code, *_args: issued.setdefault("code", code))
+        started = client.post("/api/v1/auth/public-event-registration", json={
+            "eventId": "evt-existing-account", "name": "Attempted Replacement", "email": email,
         })
-        assert response.status_code == 409
-        assert response.json()["detail"]["code"] == "PARTICIPANT_ACCOUNT_EXISTS"
+        assert started.status_code == 202, started.text
+        verified = client.post("/api/v1/auth/public-event-registration/verify", json={
+            "challengeId": started.json()["challengeId"], "eventId": "evt-existing-account",
+            "email": email, "code": issued["code"],
+        })
+        assert verified.status_code == 409
+        assert verified.json()["detail"]["code"] == "ACCOUNT_NOT_ELIGIBLE"
 
         db = Session()
         try:
@@ -163,7 +170,7 @@ def test_public_registration_existing_account_preserves_identity_and_role(monkey
         engine.dispose()
 
 
-def test_public_registration_existing_event_membership_returns_typed_conflict():
+def test_public_registration_existing_unlinked_roster_member_is_linked_after_otp(monkeypatch):
     client, Session, engine = seeded_client()
     email = "already.member@example.com"
     try:
@@ -183,20 +190,29 @@ def test_public_registration_existing_event_membership_returns_typed_conflict():
         finally:
             db.close()
 
-        response = client.post("/api/v1/auth/public-event-registration", json={
-            "eventId": "evt-existing-member",
-            "name": "Duplicate Member",
-            "email": email,
+        import app.api.v1.auth as auth_module
+        issued = {}
+        monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+                            lambda _email, _name, code, *_args: issued.setdefault("code", code))
+        monkeypatch.setattr(auth_module, "send_participant_credentials", lambda *_args: None)
+        started = client.post("/api/v1/auth/public-event-registration", json={
+            "eventId": "evt-existing-member", "name": "Duplicate Member", "email": email,
         })
-        assert response.status_code == 409
-        assert response.json()["detail"]["code"] == "PARTICIPANT_ALREADY_REGISTERED"
+        assert started.status_code == 202, started.text
+        verified = client.post("/api/v1/auth/public-event-registration/verify", json={
+            "challengeId": started.json()["challengeId"], "eventId": "evt-existing-member",
+            "email": email, "code": issued["code"],
+        })
+        assert verified.status_code == 200, verified.text
 
         db = Session()
         try:
-            assert db.query(User).filter(User.email == email).count() == 0
+            linked_user = db.query(User).filter(User.email == email).one()
+            assert linked_user.role == "PARTICIPANT"
             assert db.query(EventMember).filter(
                 EventMember.event_id == "evt-existing-member",
                 EventMember.email == email,
+                EventMember.user_id == linked_user.id,
                 EventMember.role == "PARTICIPANT",
             ).count() == 1
         finally:
@@ -212,7 +228,7 @@ def test_public_registration_smtp_failure_rolls_back_user_and_membership(monkeyp
     def fail_delivery(*_args, **_kwargs):
         raise EmailDeliveryError("isolated smtp failure")
 
-    monkeypatch.setattr(auth_module, "send_participant_credentials", fail_delivery)
+    monkeypatch.setattr(auth_module, "send_participant_registration_otp", fail_delivery)
     client, Session, engine = seeded_client()
     email = "smtp.failure@example.com"
     try:

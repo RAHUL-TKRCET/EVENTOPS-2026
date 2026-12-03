@@ -225,17 +225,8 @@ export const authApi = {
     email: string;
     phone?: string;
     organizationOrSchool?: string;
-  }): Promise<{
-    eventId: string;
-    eventName: string;
-    registrationId: string;
-    status: string;
-    createdAt?: string;
-    emailStatus: "sent" | "pending" | "unavailable";
-    message: string;
-  }> {
-    // The endpoint is public and does not use the browser's existing identity.
-    // Explicitly suppress any previously saved authorization/tenant context.
+  }): Promise<{ challengeId: string; expiresInSeconds: number; message: string }> {
+    // Public verification is deliberately independent of any signed-in browser identity.
     return apiRequest("/auth/public-event-registration", {
       method: "POST",
       headers: {
@@ -249,6 +240,36 @@ export const authApi = {
         email: data.email.trim().toLowerCase(),
         ...(data.phone?.trim() ? { phone: data.phone.trim() } : {}),
         ...(data.organizationOrSchool?.trim() ? { organizationOrSchool: data.organizationOrSchool.trim() } : {}),
+      }),
+    });
+  },
+
+  async verifyPublicEventRegistration(data: {
+    challengeId: string;
+    eventId: string;
+    email: string;
+    code: string;
+  }): Promise<{
+    eventId: string;
+    eventName: string;
+    registrationId: string;
+    status: string;
+    createdAt?: string;
+    emailStatus: "sent" | "pending" | "unavailable" | "existing";
+    message: string;
+  }> {
+    return apiRequest("/auth/public-event-registration/verify", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: "",
+        "x-organization-id": "",
+      },
+      body: JSON.stringify({
+        challengeId: data.challengeId,
+        eventId: data.eventId,
+        email: data.email.trim().toLowerCase(),
+        code: data.code,
       }),
     });
   },

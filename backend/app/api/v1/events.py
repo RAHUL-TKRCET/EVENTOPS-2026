@@ -179,7 +179,7 @@ def _resolve_event_rounds(payload: EventCreate) -> tuple[int, List[RoundSchema]]
     return round_count, rounds
 
 
-def require_event_scope(event: Event, user: User) -> None:
+def require_event_scope(event: Event, user: User, *, allow_participant: bool = False) -> None:
     """Authorize event access from the verified principal, not client-supplied tenant headers."""
     role = _active_role(user)
     event_scope = getattr(user, "active_event_id", None)
@@ -194,6 +194,14 @@ def require_event_scope(event: Event, user: User) -> None:
     if role == "ORGANIZATION_ADMIN":
         if not org_scope or event.organization_id != org_scope:
             raise HTTPException(status_code=403, detail="Cross-organization event access denied.")
+        return
+    if role == "PARTICIPANT":
+        # Participant access is opt-in per endpoint; event membership must not
+        # expose staff-only operations or other participants' private data.
+        if not allow_participant:
+            raise HTTPException(status_code=403, detail="Participants cannot access this event operations endpoint.")
+        if event.id not in getattr(user, "active_event_ids", set()):
+            raise HTTPException(status_code=403, detail="An active participant membership is required for this event.")
         return
     if role == "EVENT_ADMIN":
         if event.owner_id != user.id:
@@ -268,7 +276,7 @@ def get_event(event_id: str, db: Session = Depends(get_db), current_user: User =
     event = db.query(Event).filter(Event.id == event_id).first()
     if not event:
         raise HTTPException(status_code=404, detail="Event not found.")
-    require_event_scope(event, current_user)
+    require_event_scope(event, current_user, allow_participant=True)
     return map_event_to_response(event, db)
 
 

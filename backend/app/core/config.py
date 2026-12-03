@@ -38,6 +38,9 @@ class Settings(BaseSettings):
     PUBLIC_REGISTRATION_IP_WINDOW_MINUTES: int = Field(default=15, validation_alias="PUBLIC_REGISTRATION_IP_WINDOW_MINUTES")
     PUBLIC_REGISTRATION_EMAIL_LIMIT: int = Field(default=3, validation_alias="PUBLIC_REGISTRATION_EMAIL_LIMIT")
     PUBLIC_REGISTRATION_EMAIL_WINDOW_MINUTES: int = Field(default=60, validation_alias="PUBLIC_REGISTRATION_EMAIL_WINDOW_MINUTES")
+    PARTICIPANT_REGISTRATION_OTP_TTL_MINUTES: int = Field(default=10, validation_alias="PARTICIPANT_REGISTRATION_OTP_TTL_MINUTES")
+    PARTICIPANT_REGISTRATION_OTP_MAX_ATTEMPTS: int = Field(default=5, validation_alias="PARTICIPANT_REGISTRATION_OTP_MAX_ATTEMPTS")
+    PARTICIPANT_REGISTRATION_OTP_RESEND_SECONDS: int = Field(default=60, validation_alias="PARTICIPANT_REGISTRATION_OTP_RESEND_SECONDS")
 
     @model_validator(mode="after")
     def validate_runtime_security(self):

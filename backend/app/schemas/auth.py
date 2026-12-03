@@ -128,7 +128,7 @@ class PublicEventRegistrationResponse(BaseModel):
     registrationId: str
     status: str
     createdAt: Optional[str] = None
-    emailStatus: Literal["sent", "pending", "unavailable"]
+    emailStatus: Literal["sent", "pending", "unavailable", "existing"]
     message: str
 
 
@@ -137,3 +137,17 @@ class ProfileUpdateRequest(BaseModel):
     name: str = Field(min_length=2, max_length=255)
     email: EmailStr
     phone: Optional[str] = Field(default=None, max_length=50)
+
+class PublicEventRegistrationStartResponse(BaseModel):
+    challengeId: str
+    expiresInSeconds: int
+    message: str
+
+
+class PublicEventRegistrationVerifyRequest(BaseModel):
+    challengeId: str = Field(min_length=1, max_length=64)
+    eventId: str = Field(min_length=1, max_length=64)
+    email: EmailStr
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
