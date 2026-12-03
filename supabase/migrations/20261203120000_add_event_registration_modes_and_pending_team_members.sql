@@ -52,3 +52,47 @@ CREATE INDEX IF NOT EXISTS ix_team_members_status
 UPDATE public.team_members
 SET status = 'PENDING'
 WHERE user_id IS NULL;
+
+-- Persist proof of email ownership after the participant OTP succeeds.
+ALTER TABLE public.users
+  ADD COLUMN IF NOT EXISTS email_verified_at timestamptz NULL;
+
+-- Participant team signup is intentionally separate from the operational
+-- teams/team_members tables, which require project and check-in data.
+CREATE TABLE IF NOT EXISTS public.participant_team_registrations (
+    id varchar(64) PRIMARY KEY,
+    event_id varchar(64) NOT NULL REFERENCES public.events(id) ON DELETE CASCADE,
+    captain_user_id varchar(64) NOT NULL REFERENCES public.users(id) ON DELETE CASCADE,
+    name varchar(255) NOT NULL,
+    status varchar(32) NOT NULL DEFAULT 'PENDING',
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT participant_team_reg_event_captain_unique UNIQUE (event_id, captain_user_id),
+    CONSTRAINT participant_team_reg_status_check CHECK (status IN ('PENDING', 'ACTIVE', 'CANCELLED'))
+);
+
+CREATE TABLE IF NOT EXISTS public.participant_team_roster_entries (
+    id varchar(64) PRIMARY KEY,
+    team_registration_id varchar(64) NOT NULL REFERENCES public.participant_team_registrations(id) ON DELETE CASCADE,
+    user_id varchar(64) NULL REFERENCES public.users(id) ON DELETE SET NULL,
+    name varchar(255) NOT NULL,
+    email varchar(255) NOT NULL,
+    status varchar(32) NOT NULL DEFAULT 'PENDING',
+    claimed_at timestamptz NULL,
+    created_at timestamptz NOT NULL DEFAULT now(),
+    CONSTRAINT participant_team_roster_status_check CHECK (status IN ('PENDING', 'VERIFIED', 'REJECTED')),
+    CONSTRAINT participant_team_roster_email_unique UNIQUE (team_registration_id, email)
+);
+
+CREATE INDEX IF NOT EXISTS participant_team_reg_event_idx
+  ON public.participant_team_registrations(event_id);
+CREATE INDEX IF NOT EXISTS participant_team_reg_captain_idx
+  ON public.participant_team_registrations(captain_user_id);
+CREATE INDEX IF NOT EXISTS participant_team_roster_email_idx
+  ON public.participant_team_roster_entries(email);
+CREATE INDEX IF NOT EXISTS participant_team_roster_user_idx
+  ON public.participant_team_roster_entries(user_id);
+
+ALTER TABLE public.participant_team_registrations ENABLE ROW LEVEL SECURITY;
+ALTER TABLE public.participant_team_roster_entries ENABLE ROW LEVEL SECURITY;
+REVOKE ALL PRIVILEGES ON TABLE public.participant_team_registrations FROM anon, authenticated;
+REVOKE ALL PRIVILEGES ON TABLE public.participant_team_roster_entries FROM anon, authenticated;
