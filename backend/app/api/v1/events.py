@@ -266,6 +266,9 @@ def get_public_event(event_id: str, db: Session = Depends(get_db)):
         expectedParticipants=event.expected_participants,
         currentRound=event.current_round,
         totalRounds=event.total_rounds,
+        registrationMode=event.registration_mode,
+        minTeamSize=event.min_team_size,
+        maxTeamSize=event.max_team_size,
     )
 
 
@@ -312,6 +315,9 @@ def create_event(
         start_date=parse_dt(payload.startDate), end_date=parse_dt(payload.endDate),
         registration_deadline=parse_dt(payload.registrationDeadline),
         status="DRAFT", expected_participants=payload.expectedParticipants, total_rounds=round_count,
+        registration_mode=payload.registrationMode,
+        min_team_size=payload.minTeamSize,
+        max_team_size=payload.maxTeamSize,
     )
     db.add(event)
     try:
@@ -381,6 +387,14 @@ def update_event(
         event.current_round = payload.currentRound
     if payload.totalRounds is not None:
         event.total_rounds = payload.totalRounds
+    if payload.registrationMode is not None:
+        event.registration_mode = payload.registrationMode
+    if payload.minTeamSize is not None:
+        event.min_team_size = payload.minTeamSize
+    if payload.maxTeamSize is not None:
+        event.max_team_size = payload.maxTeamSize
+    if event.min_team_size > event.max_team_size:
+        raise HTTPException(status_code=422, detail="Minimum team size cannot exceed maximum team size.")
 
     db.commit()
     db.refresh(event)
