@@ -398,3 +398,76 @@ Support distinct loading, empty, ready, validation, unauthenticated (401), forbi
 - This clarification does not authorize a production database migration, RLS/grant/policy change, production test registration, email to real users, or a deployment.
 - Any schema change remains subject to the independent database/security gate and explicit approval.
 - The roadmap's historical status rows are not changed by this product clarification. Update them only when implementation or acceptance evidence changes.
+
+
+## 17. Event-configurable individual and team registration — decision 2026-12-03
+
+**Approved:** Registration mode is configured independently for each event and supports three values:
+
+- `INDIVIDUAL`: standalone individual participant enrollment.
+- `TEAM`: team-entry registration initiated by a captain.
+- `BOTH`: the public registration page offers both paths.
+
+This resolves the earlier open question about whether events may require teams or accept individual entries. It does not mean every individual participant must be wrapped in a Team.
+
+### 17.1 Domain contract
+
+Keep the entities distinct:
+
+- `User`: one platform identity per person.
+- `EventMember`: that person's event-scoped participant enrollment.
+- `Team`: one team entry scoped to one event.
+- `TeamMember`: the person's membership in that team's roster.
+
+All human team members need their own identity and EventMember; team association is additional, not a substitute for event enrollment. Team roles such as captain/member are team-scoped responsibilities and must not be written into the global User role.
+
+### 17.2 Current implementation gap found on main
+
+Read-only inspection on 2026-12-03 found:
+
+- `Event` currently has no registration-mode or team-size policy fields.
+- `Team` currently requires hackathon project fields (`project_title`, `project_domain`, `qr_code_token`) that do not map cleanly to a generic pre-event team registration.
+- `TeamMember` stores name/email/phone/organization and roster attributes but has no `user_id` relationship.
+- `app/events/register/page.tsx` is still the direct-submit form on main. Its footer says team creation is a separate workflow.
+- PR #62 is a draft, open and unmerged. It adds six-digit OTP verification to public registration, creates/links identities only after verification, and includes OTP UI. Its migration is committed but not applied; SMTP, staging, deployment and live acceptance remain unverified.
+
+Therefore the screenshot is consistent with the current deployed individual form, but the current main branch does not yet provide the approved per-event team-mode configuration or OTP journey.
+
+### 17.3 Recommended team onboarding workflow — pending one product detail
+
+Recommended captain-led flow:
+
+1. Captain enters their own details, team name and roster.
+2. Captain verifies their own email through the existing six-digit OTP.
+3. Backend creates/links captain User, captain EventMember, event-scoped Team and captain TeamMember association idempotently.
+4. Other members receive claim/invitation links and independently verify their own email before their User/EventMember/TeamMember records are linked.
+5. Unclaimed roster rows remain pending and do not create or link a User account.
+6. Team completion follows event-level min/max roster rules and verified member state.
+
+**Still requires owner confirmation:** whether every roster member must individually claim/verify, or whether event organizers may permit captain-submitted unverified roster entries. If allowed, such entries must remain explicitly pending and cannot establish identity or account access.
+
+### 17.4 Interface behavior
+
+- Keep the route as Public Participant Registration.
+- Individual-only event: show individual form + OTP.
+- Team-only event: show captain/team form + captain OTP; explain how other members claim their places.
+- Both-mode event: first show two explicit choices, Individual or Team, then the matching form.
+- Render team-size and roster requirements from backend event configuration.
+- Keep participant login separate from registration.
+- Do not show success until backend confirms persisted identity/enrollment/team state.
+- Missing or invalid mode must fail closed; do not silently default to individual.
+
+### 17.5 Implementation sequence and release gates
+
+1. Complete the existing PR #62 review/reconciliation first; do not reimplement OTP in parallel.
+2. Audit all Team/TeamMember creation, update, submission, QR, judging, attendance, allocation and API consumers before changing Team semantics.
+3. Define event registration policy fields and validation; propose migration only after schema compatibility review.
+4. Confirm roster claim/verification policy with the project owner.
+5. Extend the existing registration API to return a discriminated result for individual versus team registration, including pending roster state.
+6. Add event-admin configuration UI for Individual / Team / Both and optional min/max team size.
+7. Update the public registration UI to render the configured path and integrate OTP.
+8. Add tests for all three modes, per-member OTP, event/team isolation, duplicates, concurrent requests, incomplete rosters, and safe retries.
+9. Apply any database migration only in approved staging after backup/rollback review. Production DB/RLS/grants and deployment remain separate explicit gates.
+10. Verify static export, backend CI, deployed API/frontend, real email delivery and end-to-end participant journeys before marking complete.
+
+No code, database, production data, SMTP settings, deployment or production registration records were changed as part of this documentation decision.
