@@ -217,6 +217,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       timeSlots: [],
       rules: [],
       ...eventData,
+      registrationMode: eventData.registrationMode ?? "INDIVIDUAL",
+      minTeamSize: eventData.minTeamSize ?? 1,
+      maxTeamSize: eventData.maxTeamSize ?? 5,
     };
 
     set({
