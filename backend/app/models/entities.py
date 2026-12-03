@@ -235,7 +235,6 @@ class ParticipantTeamRegistration(Base):
     event_id = Column(String(64), ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True)
     captain_user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     name = Column(String(255), nullable=False)
-    status = Column(String(32), nullable=False, default="PENDING")
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
 
 
@@ -245,7 +244,6 @@ class ParticipantTeamRosterEntry(Base):
 
     id = Column(String(64), primary_key=True)
     team_registration_id = Column(String(64), ForeignKey("participant_team_registrations.id", ondelete="CASCADE"), nullable=False, index=True)
-    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     email = Column(String(255), nullable=False, index=True)
     status = Column(String(32), nullable=False, default="PENDING")
