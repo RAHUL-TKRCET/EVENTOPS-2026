@@ -1,6 +1,47 @@
 import { Team, CheckInStatus } from "@/types";
 import { apiRequest } from "./config";
 
+export type ParticipantTeamProgress = {
+  id: string;
+  eventId: string;
+  eventName: string;
+  name: string;
+  status: string;
+  isCaptain: boolean;
+  createdAt?: string | null;
+  totalMembers: number;
+  verifiedMembers: number;
+  pendingMembers: number;
+  roster: Array<{
+    id: string;
+    name: string;
+    status: string;
+    isMe: boolean;
+    claimedAt?: string | null;
+  }>;
+};
+
+export type EventParticipantTeamRegistration = {
+  id: string;
+  eventId: string;
+  eventName: string;
+  name: string;
+  status: string;
+  captainUserId: string;
+  createdAt?: string | null;
+  totalMembers: number;
+  verifiedMembers: number;
+  pendingMembers: number;
+  roster: Array<{
+    id: string;
+    name: string;
+    email: string;
+    status: string;
+    userId?: string | null;
+    claimedAt?: string | null;
+  }>;
+};
+
 export const teamsApi = {
 
   async createParticipantRegistration(data: {
@@ -45,6 +86,16 @@ export const teamsApi = {
       body: JSON.stringify(data),
     });
   },
+  async getMyParticipantRegistrations(): Promise<ParticipantTeamProgress[]> {
+    return apiRequest<ParticipantTeamProgress[]>("/teams/registration/me");
+  },
+
+  async getEventParticipantRegistrations(eventId: string): Promise<EventParticipantTeamRegistration[]> {
+    return apiRequest<EventParticipantTeamRegistration[]>(
+      `/teams/registration/event/${encodeURIComponent(eventId)}`,
+    );
+  },
+
   async getAll(eventId = "evt-01"): Promise<Team[]> {
     return apiRequest<Team[]>(`/teams?eventId=${encodeURIComponent(eventId)}`);
   },
