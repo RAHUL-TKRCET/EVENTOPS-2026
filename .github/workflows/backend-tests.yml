@@ -2,12 +2,12 @@ name: Backend Registration Tests
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, feat/participant-multi-event-identity]
     paths:
       - "backend/**"
       - ".github/workflows/backend-tests.yml"
   push:
-    branches: [main]
+    branches: [main, feat/event-configurable-team-registration]
     paths:
       - "backend/**"
       - ".github/workflows/backend-tests.yml"
