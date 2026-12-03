@@ -75,6 +75,10 @@ export default function CreateEventPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if ((registrationMode === "TEAM" || registrationMode === "BOTH") && Number(minTeamSize) > Number(maxTeamSize)) {
+      alert("Minimum team size cannot exceed maximum team size.");
+      return;
+    }
     setIsLoading(true);
 
     try {
