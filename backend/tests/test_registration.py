@@ -167,6 +167,30 @@ def test_pages_origin_preflight_is_allowed(client):
     assert response.headers.get("access-control-allow-origin") == "https://rahul-tkrcet.github.io"
 
 
+def test_pages_origin_events_preflight_allows_auth_and_tenant_headers(client):
+    response = client.options("/api/v1/events", headers={
+        "Origin": "https://rahul-tkrcet.github.io",
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "authorization,x-organization-id",
+    })
+    assert response.status_code == 200
+    assert response.headers.get("access-control-allow-origin") == "https://rahul-tkrcet.github.io"
+    assert response.headers.get("access-control-allow-credentials") == "true"
+    allowed_headers = response.headers.get("access-control-allow-headers", "").lower()
+    assert "authorization" in allowed_headers
+    assert "x-organization-id" in allowed_headers
+
+    # A protected API error must still carry CORS headers so the frontend can
+    # distinguish a real 401 from a browser-level network/CORS failure.
+    actual = client.get("/api/v1/events", headers={
+        "Origin": "https://rahul-tkrcet.github.io",
+        "Authorization": "Bearer invalid-diagnostic-token",
+        "x-organization-id": "diagnostic-org",
+    })
+    assert actual.status_code == 401
+    assert actual.headers.get("access-control-allow-origin") == "https://rahul-tkrcet.github.io"
+
+
 def test_super_admin_cannot_mint_another_role_from_global_login(client):
     email = f"root-{uuid.uuid4().hex[:10]}@example.com"
     db = client.registration_test_session()

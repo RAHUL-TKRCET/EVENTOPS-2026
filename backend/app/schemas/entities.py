@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel, Field, EmailStr
 
@@ -83,6 +84,9 @@ class EventUpdate(BaseModel):
     type: Optional[str] = None
     description: Optional[str] = None
     location: Optional[str] = None
+    startDate: Optional[datetime] = None
+    endDate: Optional[datetime] = None
+    registrationDeadline: Optional[datetime] = None
     # Lifecycle transitions are handled by dedicated server-validated endpoints.
     status: Optional[str] = None
     expectedParticipants: Optional[int] = None
