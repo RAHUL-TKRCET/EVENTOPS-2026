@@ -6,7 +6,7 @@ from sqlalchemy.orm import Session
 from app.core.database import get_db
 from app.core.security import generate_qr_token
 from app.core.events import manager as realtime_manager
-from app.models.entities import Team, TeamMember, AttendanceRecord, Venue, Bench, User, Event, Judge
+from app.models.entities import Team, TeamMember, AttendanceRecord, Venue, Bench, User, Event, Judge, EventMember, ParticipantTeamRegistration, ParticipantTeamRosterEntry, AuditLog
 from app.schemas.entities import (
     TeamCreate,
     TeamResponse,
@@ -14,6 +14,9 @@ from app.schemas.entities import (
     TeamProjectSchema,
     CheckInUpdate,
     QRScanRequest,
+    ParticipantTeamRegistrationCreate,
+    ParticipantTeamRegistrationResponse,
+    ParticipantTeamRosterResponse,
 )
 from app.api.deps import get_current_user
 from app.api.v1.events import _active_role, require_event_scope
@@ -95,6 +98,142 @@ def _require_team_view(db: Session, team: Team, event: Event, actor: User) -> No
         return
     require_event_scope(event, actor)
 
+
+
+
+@router.post("/registration", response_model=ParticipantTeamRegistrationResponse, status_code=status.HTTP_201_CREATED)
+def create_participant_team_registration(
+    payload: ParticipantTeamRegistrationCreate,
+    db: Session = Depends(get_db),
+    actor: User = Depends(get_current_user),
+):
+    """Create a participant team signup without creating project/judging Team records.
+
+    The captain must already have a verified email and an active participant
+    EventMember. Other roster slots remain placeholders until individually claimed.
+    """
+    if _active_role(actor) != "PARTICIPANT" or actor.role != "PARTICIPANT":
+        raise HTTPException(status_code=403, detail="Only participant accounts may submit a team roster.")
+    if not actor.email_verified_at:
+        raise HTTPException(status_code=403, detail="Verify your email before submitting a team roster.")
+
+    event = (
+        db.query(Event)
+        .filter(Event.id == payload.eventId)
+        .with_for_update()
+        .first()
+    )
+    if not event:
+        raise HTTPException(status_code=404, detail="Event not found.")
+    require_event_scope(event, actor, allow_participant=True)
+
+    mode = (event.registration_mode or "").upper()
+    if mode not in {"TEAM", "BOTH"}:
+        raise HTTPException(status_code=409, detail="This event is not configured for team registration.")
+
+    now = datetime.now(timezone.utc)
+    deadline = event.registration_deadline
+    if deadline and deadline.tzinfo is None:
+        deadline = deadline.replace(tzinfo=timezone.utc)
+    if (event.status or "").upper() != "PUBLISHED" or not deadline or deadline <= now:
+        raise HTTPException(status_code=409, detail="Team registration is not currently open for this event.")
+
+    captain_membership = db.query(EventMember).filter(
+        EventMember.event_id == event.id,
+        EventMember.user_id == actor.id,
+        EventMember.role == "PARTICIPANT",
+        EventMember.status == "ACTIVE",
+    ).first()
+    if not captain_membership:
+        raise HTTPException(status_code=403, detail="An active participant enrollment is required before team registration.")
+
+    normalized_captain_email = actor.email.strip().lower()
+    normalized = []
+    seen = {normalized_captain_email}
+    for item in payload.members:
+        email = str(item.email).strip().lower()
+        if email in seen:
+            raise HTTPException(status_code=422, detail="Each roster member must have a unique email, and the captain must not be repeated.")
+        seen.add(email)
+        normalized.append((item.name.strip(), email))
+
+    total_size = len(normalized) + 1
+    minimum = max(1, int(event.min_team_size or 1))
+    maximum = max(minimum, int(event.max_team_size or 5))
+    if total_size < minimum or total_size > maximum:
+        raise HTTPException(status_code=422, detail=f"Team size must be between {minimum} and {maximum}, including the captain.")
+
+    existing = db.query(ParticipantTeamRegistration).filter(
+        ParticipantTeamRegistration.event_id == event.id,
+        ParticipantTeamRegistration.captain_user_id == actor.id,
+    ).with_for_update().first()
+    if existing:
+        current_roster = db.query(ParticipantTeamRosterEntry).filter(
+            ParticipantTeamRosterEntry.team_registration_id == existing.id
+        ).order_by(ParticipantTeamRosterEntry.created_at.asc()).all()
+        submitted = {(normalized_captain_email, actor.name.strip(), "VERIFIED")}
+        submitted.update((email, name, "PENDING") for name, email in normalized)
+        persisted = {(row.email.lower(), row.name, row.status) for row in current_roster}
+        if submitted != persisted or existing.name != payload.name.strip():
+            raise HTTPException(status_code=409, detail="A team registration already exists for this captain. Contact the organizer to change its roster.")
+        return ParticipantTeamRegistrationResponse(
+            id=existing.id, eventId=existing.event_id, name=existing.name, status=existing.status,
+            roster=[ParticipantTeamRosterResponse(id=row.id, name=row.name, email=row.email, status=row.status) for row in current_roster],
+            createdAt=existing.created_at.isoformat() if existing.created_at else None,
+        )
+
+    team = ParticipantTeamRegistration(
+        id=f"ptr-{uuid.uuid4().hex[:16]}",
+        event_id=event.id,
+        captain_user_id=actor.id,
+        name=payload.name.strip(),
+        status="PENDING" if normalized else "ACTIVE",
+        created_at=now,
+    )
+    db.add(team)
+    db.flush()
+    captain_entry = ParticipantTeamRosterEntry(
+        id=f"ptrm-{uuid.uuid4().hex[:16]}",
+        team_registration_id=team.id,
+        user_id=actor.id,
+        name=actor.name,
+        email=normalized_captain_email,
+        status="VERIFIED",
+        claimed_at=now,
+        created_at=now,
+    )
+    db.add(captain_entry)
+    for name, email in normalized:
+        db.add(ParticipantTeamRosterEntry(
+            id=f"ptrm-{uuid.uuid4().hex[:16]}",
+            team_registration_id=team.id,
+            user_id=None,
+            name=name,
+            email=email,
+            status="PENDING",
+            claimed_at=None,
+            created_at=now,
+        ))
+    db.add(AuditLog(
+        organization_id=event.organization_id,
+        event_id=event.id,
+        user_id=actor.id,
+        user_role="PARTICIPANT",
+        action="PARTICIPANT_TEAM_ROSTER_SUBMITTED",
+        resource_type="ParticipantTeamRegistration",
+        resource_id=team.id,
+        metadata_json={"rosterSize": total_size, "pendingClaims": len(normalized)},
+    ))
+    db.commit()
+    db.refresh(team)
+    roster = db.query(ParticipantTeamRosterEntry).filter(
+        ParticipantTeamRosterEntry.team_registration_id == team.id
+    ).order_by(ParticipantTeamRosterEntry.created_at.asc()).all()
+    return ParticipantTeamRegistrationResponse(
+        id=team.id, eventId=team.event_id, name=team.name, status=team.status,
+        roster=[ParticipantTeamRosterResponse(id=row.id, name=row.name, email=row.email, status=row.status) for row in roster],
+        createdAt=team.created_at.isoformat() if team.created_at else None,
+    )
 
 @router.get("", response_model=List[TeamResponse])
 def list_teams(eventId: str = "evt-01", db: Session = Depends(get_db), actor: User = Depends(get_current_user)):
