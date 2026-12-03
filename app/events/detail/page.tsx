@@ -260,6 +260,7 @@ export default function StaticEventDetailPage() {
   const selectedSection = sectionDefinitions.find((item) => item.id === section) ?? null;
   const submodules = [
     { title: "People & role assignments", desc: "Add judges, volunteers, coordinators and event staff", href: `/people?eventId=${encodeURIComponent(event.id)}`, icon: <UserPlus className="w-5 h-5 text-sky-400" /> },
+    { title: "Participant team registrations", desc: "Review captain-submitted rosters and member email verification progress", href: `/events/team-registrations?eventId=${encodeURIComponent(event.id)}`, icon: <Users className="w-5 h-5 text-pink-400" /> },
     ...sectionDefinitions.map((item) => ({ title: item.title, desc: item.description, href: `/events/detail?eventId=${encodeURIComponent(event.id)}&section=${item.id}`, icon: item.icon })),
   ];;
 
