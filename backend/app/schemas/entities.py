@@ -333,3 +333,31 @@ class IncidentUpdate(BaseModel):
     assignedTo: Optional[str] = None
     resolutionNotes: Optional[str] = None
 
+
+
+class ParticipantTeamRosterInput(BaseModel):
+    name: str = Field(min_length=2, max_length=255)
+    email: EmailStr
+
+
+class ParticipantTeamRegistrationCreate(BaseModel):
+    eventId: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=2, max_length=255)
+    # The captain is derived from the authenticated account and must not be repeated here.
+    members: List[ParticipantTeamRosterInput] = Field(default_factory=list, max_length=99)
+
+
+class ParticipantTeamRosterResponse(BaseModel):
+    id: str
+    name: str
+    email: EmailStr
+    status: str
+
+
+class ParticipantTeamRegistrationResponse(BaseModel):
+    id: str
+    eventId: str
+    name: str
+    status: str
+    roster: List[ParticipantTeamRosterResponse]
+    createdAt: Optional[str] = None
