@@ -342,6 +342,7 @@ def verify_public_event_registration(payload: PublicEventRegistrationVerifyReque
 
     member = None
     if existing_user:
+        existing_user.email_verified_at = now
         member = db.query(EventMember).filter(
             EventMember.event_id == event.id, EventMember.user_id == existing_user.id,
             EventMember.role == "PARTICIPANT",
@@ -368,7 +369,7 @@ def verify_public_event_registration(payload: PublicEventRegistrationVerifyReque
         user = User(
             id=f"usr-{uuid.uuid4().hex[:12]}", name=challenge.name, email=email,
             password_hash=get_password_hash(temporary_password), phone=challenge.phone,
-            role="PARTICIPANT", organization_id=None,
+            role="PARTICIPANT", organization_id=None, email_verified_at=now,
         )
         db.add(user)
         try:
