@@ -102,6 +102,9 @@ class Event(Base):
     expected_participants = Column(Integer, default=100)
     current_round = Column(Integer, default=1)
     total_rounds = Column(Integer, default=2)
+    registration_mode = Column(String(16), nullable=False, default="INDIVIDUAL")
+    min_team_size = Column(Integer, nullable=False, default=1)
+    max_team_size = Column(Integer, nullable=False, default=5)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
@@ -254,10 +257,12 @@ class TeamMember(Base):
 
     id = Column(String(64), primary_key=True)
     team_id = Column(String(64), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     email = Column(String(255), nullable=False)
     phone = Column(String(50), nullable=True)
     role = Column(String(32), default="MEMBER")
+    status = Column(String(32), nullable=False, default="PENDING")
     organization_or_school = Column(String(255), nullable=True)
     dietary_preference = Column(String(32), default="VEG")
     tshirt_size = Column(String(16), default="L")
