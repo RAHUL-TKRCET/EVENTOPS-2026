@@ -29,6 +29,9 @@ def _event():
         expected_participants=100,
         current_round=1,
         total_rounds=2,
+        registration_mode="INDIVIDUAL",
+        min_team_size=1,
+        max_team_size=5,
         status="DRAFT",
     )
 

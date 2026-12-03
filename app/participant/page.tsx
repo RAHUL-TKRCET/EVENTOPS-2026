@@ -4,6 +4,7 @@ import React, { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
 import { authApi } from "@/lib/api/auth";
+import { teamsApi, type ParticipantTeamProgress } from "@/lib/api/teams";
 import { Button } from "@/components/ui/Button";
 import { CalendarDays, CircleAlert, ClipboardCheck, ExternalLink, LoaderCircle, RefreshCw, Users } from "lucide-react";
 import type { User } from "@/types";
@@ -34,6 +35,7 @@ export default function ParticipantDashboardPage() {
   const eventId = (params.get("eventId") || "").trim();
   const [user, setUser] = useState<User | null>(null);
   const [registrations, setRegistrations] = useState<Registration[]>([]);
+  const [teamRegistrations, setTeamRegistrations] = useState<ParticipantTeamProgress[]>([]);
   const [selected, setSelected] = useState<Registration | null>(null);
   const [state, setState] = useState<PageState>("loading");
   const [error, setError] = useState("");
@@ -47,7 +49,8 @@ export default function ParticipantDashboardPage() {
       const currentUser = await authApi.getMe();
       if (currentUser.role !== "PARTICIPANT") { setUser(currentUser); setState("forbidden"); return; }
       const own = await authApi.getEventRegistrations();
-      setUser(currentUser); setRegistrations(own);
+      const teamProgress = await teamsApi.getMyParticipantRegistrations();
+      setUser(currentUser); setRegistrations(own); setTeamRegistrations(teamProgress);
       setSelected(eventId ? await authApi.getEventRegistration(eventId) : null);
       setState("ready");
     } catch (err) {
@@ -118,6 +121,16 @@ export default function ParticipantDashboardPage() {
           <div className="flex flex-wrap gap-2"><Link href={`/participant?eventId=${encodeURIComponent(item.eventId)}`}><Button size="sm" variant="primary">Open workspace</Button></Link><Link href={`/events/portal?eventId=${encodeURIComponent(item.eventId)}`}><Button size="sm" variant="outline">Event portal</Button></Link></div>
         </article>;
       })}</div>}
+    </section>
+
+    <section className="space-y-4">
+      <div className="flex items-center gap-3"><Users className="h-5 w-5 text-indigo-300" /><div><h2 className="text-lg font-semibold text-white">My team registrations</h2><p className="text-sm text-slate-400">Member access is activated only after each person verifies their own email.</p></div></div>
+      {teamRegistrations.length === 0 ? <div className="rounded-2xl border border-dashed border-slate-700 bg-slate-900/50 p-6 text-sm text-slate-400">No participant team registrations are linked to your active event memberships yet.</div> : <div className="grid gap-4 md:grid-cols-2">{teamRegistrations.map((team) => <article key={team.id} className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/70 p-5">
+        <div className="flex items-start justify-between gap-3"><div><h3 className="font-semibold text-white">{team.name}</h3><p className="mt-1 text-xs text-slate-400">{team.eventName} · {team.isCaptain ? "Captain" : "Member"}</p></div><span className={`rounded-full border px-2 py-1 text-[10px] font-semibold ${team.status === "ACTIVE" ? "border-emerald-500/30 bg-emerald-500/10 text-emerald-300" : "border-amber-500/30 bg-amber-500/10 text-amber-200"}`}>{team.status}</span></div>
+        <div className="grid grid-cols-3 gap-2 text-center"><div className="rounded-lg bg-slate-950 p-2"><p className="text-lg font-bold text-white">{team.totalMembers}</p><p className="text-[10px] text-slate-500">Roster</p></div><div className="rounded-lg bg-slate-950 p-2"><p className="text-lg font-bold text-emerald-300">{team.verifiedMembers}</p><p className="text-[10px] text-slate-500">Verified</p></div><div className="rounded-lg bg-slate-950 p-2"><p className="text-lg font-bold text-amber-200">{team.pendingMembers}</p><p className="text-[10px] text-slate-500">Pending</p></div></div>
+        <ul className="space-y-2">{team.roster.map((member) => <li key={member.id} className="flex items-center justify-between gap-3 text-sm"><span className="truncate text-slate-300">{member.name}{member.isMe ? " (you)" : ""}</span><span className={member.status === "VERIFIED" ? "text-emerald-300" : "text-amber-200"}>{member.status}</span></li>)}</ul>
+        {team.isCaptain && team.pendingMembers > 0 && <Link className="text-sm text-indigo-300 hover:underline" href={`/events/register/team?eventId=${encodeURIComponent(team.eventId)}`}>View roster and claim links</Link>}
+      </article>)}</div>}
     </section>
 
     <section className="rounded-2xl border border-slate-800 bg-slate-950/60 p-5"><h2 className="font-semibold text-white">Other participant features</h2>

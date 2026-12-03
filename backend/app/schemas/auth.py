@@ -151,3 +151,27 @@ class PublicEventRegistrationVerifyRequest(BaseModel):
     code: str = Field(pattern=r"^[0-9]{6}$")
 
 
+
+
+class TeamRosterClaimStartRequest(BaseModel):
+    rosterEntryId: str = Field(min_length=1, max_length=64)
+    email: EmailStr
+
+
+class TeamRosterClaimVerifyRequest(BaseModel):
+    challengeId: str = Field(min_length=1, max_length=64)
+    rosterEntryId: str = Field(min_length=1, max_length=64)
+    email: EmailStr
+    code: str = Field(pattern=r"^[0-9]{6}$")
+
+
+class TeamRosterClaimStartResponse(BaseModel):
+    challengeId: Optional[str] = None
+    expiresInSeconds: int = 600
+    message: str
+
+
+class TeamRosterClaimVerifyResponse(BaseModel):
+    status: str
+    message: str
+    emailStatus: Literal["sent", "existing"]

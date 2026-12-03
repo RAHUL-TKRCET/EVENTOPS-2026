@@ -55,6 +55,9 @@ class PublicEventResponse(BaseModel):
     expectedParticipants: int
     currentRound: int
     totalRounds: int
+    registrationMode: str = "INDIVIDUAL"
+    minTeamSize: int = 1
+    maxTeamSize: int = 5
 
 class EventCreate(BaseModel):
     name: str
@@ -68,6 +71,9 @@ class EventCreate(BaseModel):
     registrationDeadline: str
     expectedParticipants: int = 100
     totalRounds: int = Field(default=2, ge=1, le=10)
+    registrationMode: str = Field(default="INDIVIDUAL", pattern="^(INDIVIDUAL|TEAM|BOTH)$")
+    minTeamSize: int = Field(default=1, ge=1, le=100)
+    maxTeamSize: int = Field(default=5, ge=1, le=100)
     rounds: Optional[List[RoundSchema]] = []
     timeSlots: Optional[List[TimeSlotSchema]] = []
     rules: Optional[List[EventRuleSchema]] = []
@@ -86,6 +92,9 @@ class EventUpdate(BaseModel):
     expectedParticipants: Optional[int] = None
     currentRound: Optional[int] = None
     totalRounds: Optional[int] = None
+    registrationMode: Optional[str] = Field(default=None, pattern="^(INDIVIDUAL|TEAM|BOTH)$")
+    minTeamSize: Optional[int] = Field(default=None, ge=1, le=100)
+    maxTeamSize: Optional[int] = Field(default=None, ge=1, le=100)
 
 
 class EventResponse(BaseModel):
@@ -106,6 +115,9 @@ class EventResponse(BaseModel):
     registeredTeamsCount: int = 0
     currentRound: int
     totalRounds: int
+    registrationMode: str = "INDIVIDUAL"
+    minTeamSize: int = 1
+    maxTeamSize: int = 5
     venuesCount: int = 0
     judgesCount: int = 0
     rounds: List[RoundSchema] = []
@@ -325,3 +337,31 @@ class IncidentUpdate(BaseModel):
     assignedTo: Optional[str] = None
     resolutionNotes: Optional[str] = None
 
+
+
+class ParticipantTeamRosterInput(BaseModel):
+    name: str = Field(min_length=2, max_length=255)
+    email: EmailStr
+
+
+class ParticipantTeamRegistrationCreate(BaseModel):
+    eventId: str = Field(min_length=1, max_length=64)
+    name: str = Field(min_length=2, max_length=255)
+    # The captain is derived from the authenticated account and must not be repeated here.
+    members: List[ParticipantTeamRosterInput] = Field(default_factory=list, max_length=99)
+
+
+class ParticipantTeamRosterResponse(BaseModel):
+    id: str
+    name: str
+    email: EmailStr
+    status: str
+
+
+class ParticipantTeamRegistrationResponse(BaseModel):
+    id: str
+    eventId: str
+    name: str
+    status: str
+    roster: List[ParticipantTeamRosterResponse]
+    createdAt: Optional[str] = None

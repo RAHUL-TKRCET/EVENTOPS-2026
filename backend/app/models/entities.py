@@ -51,6 +51,7 @@ class User(Base):
     role = Column(String(32), nullable=False)
     avatar_url = Column(String(500), nullable=True)
     organization_id = Column(String(64), ForeignKey("organizations.id", ondelete="SET NULL"), nullable=True)
+    email_verified_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
@@ -102,6 +103,9 @@ class Event(Base):
     expected_participants = Column(Integer, default=100)
     current_round = Column(Integer, default=1)
     total_rounds = Column(Integer, default=2)
+    registration_mode = Column(String(16), nullable=False, default="INDIVIDUAL")
+    min_team_size = Column(Integer, nullable=False, default=1)
+    max_team_size = Column(Integer, nullable=False, default=5)
     created_at = Column(DateTime(timezone=True), default=utcnow)
 
 
@@ -132,6 +136,8 @@ class ParticipantRegistrationChallenge(Base):
     name = Column(String(255), nullable=False)
     phone = Column(String(50), nullable=True)
     organization_or_school = Column(String(100), nullable=True)
+    purpose = Column(String(32), nullable=False, default="REGISTRATION")
+    roster_entry_id = Column(String(64), ForeignKey("participant_team_roster_entries.id", ondelete="CASCADE"), nullable=True, index=True)
     request_ip = Column(String(45), nullable=True)
     attempts = Column(Integer, nullable=False, default=0)
     created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
@@ -221,6 +227,32 @@ class Bench(Base):
     assigned_team_id = Column(String(64), nullable=True)
 
 
+class ParticipantTeamRegistration(Base):
+    """Participant-facing team signup, separate from project/judging Team records."""
+    __tablename__ = "participant_team_registrations"
+
+    id = Column(String(64), primary_key=True)
+    event_id = Column(String(64), ForeignKey("events.id", ondelete="CASCADE"), nullable=False, index=True)
+    captain_user_id = Column(String(64), ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name = Column(String(255), nullable=False)
+    status = Column(String(32), nullable=False, default="PENDING")
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
+class ParticipantTeamRosterEntry(Base):
+    """A named team roster slot; pending entries are not accounts or enrollments."""
+    __tablename__ = "participant_team_roster_entries"
+
+    id = Column(String(64), primary_key=True)
+    team_registration_id = Column(String(64), ForeignKey("participant_team_registrations.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    name = Column(String(255), nullable=False)
+    email = Column(String(255), nullable=False, index=True)
+    status = Column(String(32), nullable=False, default="PENDING")
+    claimed_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, default=utcnow)
+
+
 class Team(Base):
     __tablename__ = "teams"
 
@@ -254,10 +286,12 @@ class TeamMember(Base):
 
     id = Column(String(64), primary_key=True)
     team_id = Column(String(64), ForeignKey("teams.id", ondelete="CASCADE"), nullable=False, index=True)
+    user_id = Column(String(64), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
     name = Column(String(255), nullable=False)
     email = Column(String(255), nullable=False)
     phone = Column(String(50), nullable=True)
     role = Column(String(32), default="MEMBER")
+    status = Column(String(32), nullable=False, default="PENDING")
     organization_or_school = Column(String(255), nullable=True)
     dietary_preference = Column(String(32), default="VEG")
     tshirt_size = Column(String(16), default="L")

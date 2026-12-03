@@ -12,6 +12,7 @@ export default function ParticipantLoginPage() {
   const router = useRouter();
   const params = useSearchParams();
   const eventId = (params.get("eventId") || "").trim();
+  const requestedReturnTo = params.get("returnTo") || "";
   const [email, setEmail] = useState(params.get("email") || "");
   const [password, setPassword] = useState("");
   const [busy, setBusy] = useState(false);
@@ -31,7 +32,8 @@ export default function ParticipantLoginPage() {
       const session = await authApi.eventLogin(eventId, email, password, "PARTICIPANT");
       setCurrentUser(session.user);
       setCurrentRole(session.user.role);
-      router.push(`/participant?eventId=${encodeURIComponent(eventId)}`);
+      const safeReturnTo = requestedReturnTo.startsWith("/") && !requestedReturnTo.startsWith("//") ? requestedReturnTo : `/participant?eventId=${encodeURIComponent(eventId)}`;
+      router.push(safeReturnTo);
     } catch (loginError) {
       setError(loginError instanceof Error ? loginError.message : "Sign-in failed. Check your email and password.");
     } finally {

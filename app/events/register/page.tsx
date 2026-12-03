@@ -74,6 +74,7 @@ export default function EventRegistrationPage() {
   const [event, setEvent] = useState<EventItem | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<Failure | null>(null);
+  const [registrationKind, setRegistrationKind] = useState<"INDIVIDUAL" | "TEAM">("INDIVIDUAL");
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
   const [phone, setPhone] = useState("");
@@ -96,6 +97,7 @@ export default function EventRegistrationPage() {
     eventsApi.getPublicById(eventId).then((loaded) => {
       if (!active) return;
       setEvent(loaded);
+      setRegistrationKind(loaded.registrationMode === "TEAM" ? "TEAM" : "INDIVIDUAL");
       setCurrentEvent(loaded);
     }).catch((error: unknown) => {
       if (active) setFailure(classify(error));
@@ -214,12 +216,31 @@ export default function EventRegistrationPage() {
             <div className="flex items-start gap-3"><CheckCircle2 className="mt-0.5 h-6 w-6 shrink-0 text-emerald-300" /><div><h2 className="text-lg font-semibold text-white">Registration successful</h2><p className="mt-2 text-sm leading-6 text-slate-300">{registration.emailStatus === "existing" ? `Your existing participant account is now linked to ${registration.eventName}.` : `Your participant space for ${registration.eventName} has been created.`}</p></div></div>
             <div className="rounded-xl border border-slate-800 bg-slate-950 p-3"><p className="text-xs text-slate-500">Registration reference</p><p className="mt-1 break-all font-mono text-sm text-slate-200">{registration.registrationId}</p></div>
             <div className="flex gap-3 rounded-xl border border-sky-500/20 bg-sky-500/5 p-3"><Mail className="h-5 w-5 shrink-0 text-sky-300" /><div><p className="text-sm font-semibold text-white">{registration.emailStatus === "existing" ? "Existing participant account" : "Login details"}</p><p className="mt-1 text-sm leading-6 text-slate-300">{registration.message}{registration.emailStatus === "sent" ? " Check your inbox and spam/junk folder for the EVENTOPS email." : ""}</p></div></div>
-            <Button type="button" variant="primary" onClick={() => router.push(`/participant/login?eventId=${encodeURIComponent(eventId)}`)}>Go to participant login <ArrowRight className="ml-2 h-4 w-4" /></Button>
+            {registrationKind === "TEAM" ? (
+              <Button type="button" variant="primary" onClick={() => {
+                const teamPath = `/events/register/team?eventId=${encodeURIComponent(eventId)}`;
+                if (currentUser?.role?.toUpperCase() === "PARTICIPANT") router.push(teamPath);
+                else router.push(`/participant/login?eventId=${encodeURIComponent(eventId)}&returnTo=${encodeURIComponent(teamPath)}`);
+              }}>Continue to team roster <ArrowRight className="ml-2 h-4 w-4" /></Button>
+            ) : (
+              <Button type="button" variant="primary" onClick={() => router.push(`/participant/login?eventId=${encodeURIComponent(eventId)}`)}>Go to participant login <ArrowRight className="ml-2 h-4 w-4" /></Button>
+            )}
             <Button type="button" variant="outline" onClick={() => router.push(`/events/portal?eventId=${encodeURIComponent(eventId)}`)}><ArrowLeft className="mr-2 h-4 w-4" />Event portal</Button>
           </section>
         ) : (
           <section className="space-y-5 rounded-3xl border border-slate-800 bg-slate-900/80 p-6">
             <div><h2 className="font-semibold text-white">Register for this event</h2><p className="mt-1 text-sm leading-6 text-slate-400">Verify your email with a six-digit code. New participants receive login details after verification; an existing participant account is linked without changing its password or profile.</p></div>
+            {event?.registrationMode === "BOTH" && (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <button type="button" onClick={() => setRegistrationKind("INDIVIDUAL")} className={`rounded-xl border p-3 text-left ${registrationKind === "INDIVIDUAL" ? "border-indigo-400 bg-indigo-500/10" : "border-slate-700"}`}>
+                  <span className="block font-semibold text-white">Individual</span><span className="mt-1 block text-xs text-slate-400">Register as one participant</span>
+                </button>
+                <button type="button" onClick={() => setRegistrationKind("TEAM")} className={`rounded-xl border p-3 text-left ${registrationKind === "TEAM" ? "border-indigo-400 bg-indigo-500/10" : "border-slate-700"}`}>
+                  <span className="block font-semibold text-white">Team</span><span className="mt-1 block text-xs text-slate-400">Register as captain and submit a roster</span>
+                </button>
+              </div>
+            )}
+            {event?.registrationMode === "TEAM" && <p className="rounded-xl border border-indigo-500/20 bg-indigo-500/5 p-3 text-sm text-indigo-200">Team registration is required. You will submit your roster after verifying your email and signing in.</p>}
             {!registrationOpen && <p className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-200">{registrationClosedMessage}</p>}
             {verification ? (
               <div className="space-y-4">

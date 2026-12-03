@@ -36,6 +36,7 @@ CREATE TABLE IF NOT EXISTS users (
     )),
     avatar_url VARCHAR(500),
     organization_id VARCHAR(64) REFERENCES organizations(id) ON DELETE SET NULL,
+    email_verified_at TIMESTAMP WITH TIME ZONE,
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -101,6 +102,7 @@ CREATE TABLE IF NOT EXISTS participant_registration_challenges (
     name VARCHAR(255) NOT NULL,
     phone VARCHAR(50),
     organization_or_school VARCHAR(100),
+    purpose VARCHAR(32) NOT NULL DEFAULT 'REGISTRATION',
     request_ip VARCHAR(45),
     attempts INT NOT NULL DEFAULT 0,
     created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
@@ -111,6 +113,41 @@ CREATE TABLE IF NOT EXISTS participant_registration_challenges (
 
 CREATE INDEX IF NOT EXISTS idx_participant_reg_challenge_lookup
     ON participant_registration_challenges(event_id, email, created_at);
+
+-- 4d. Participant-facing team signup (separate from project/operations teams)
+CREATE TABLE IF NOT EXISTS participant_team_registrations (
+    id VARCHAR(64) PRIMARY KEY,
+    event_id VARCHAR(64) NOT NULL REFERENCES events(id) ON DELETE CASCADE,
+    captain_user_id VARCHAR(64) NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    name VARCHAR(255) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'ACTIVE', 'CANCELLED')),
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(event_id, captain_user_id)
+);
+
+CREATE TABLE IF NOT EXISTS participant_team_roster_entries (
+    id VARCHAR(64) PRIMARY KEY,
+    team_registration_id VARCHAR(64) NOT NULL REFERENCES participant_team_registrations(id) ON DELETE CASCADE,
+    user_id VARCHAR(64) REFERENCES users(id) ON DELETE SET NULL,
+    name VARCHAR(255) NOT NULL,
+    email VARCHAR(255) NOT NULL,
+    status VARCHAR(32) NOT NULL DEFAULT 'PENDING'
+        CHECK (status IN ('PENDING', 'VERIFIED', 'REJECTED')),
+    claimed_at TIMESTAMP WITH TIME ZONE,
+    created_at TIMESTAMP WITH TIME ZONE NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(team_registration_id, email)
+);
+
+CREATE INDEX IF NOT EXISTS participant_team_roster_email_idx
+    ON participant_team_roster_entries(email);
+
+ALTER TABLE participant_registration_challenges
+    ADD COLUMN IF NOT EXISTS roster_entry_id VARCHAR(64)
+    REFERENCES participant_team_roster_entries(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS participant_reg_claim_lookup_idx
+    ON participant_registration_challenges(purpose, roster_entry_id, created_at DESC);
 
 -- 5. Rounds & Evaluation Stages
 CREATE TABLE IF NOT EXISTS rounds (

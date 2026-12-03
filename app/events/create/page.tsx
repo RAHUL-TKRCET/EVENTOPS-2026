@@ -64,6 +64,9 @@ export default function CreateEventPage() {
   });
   const [expectedParticipants, setExpectedParticipants] = useState("500");
   const [totalRounds, setTotalRounds] = useState("3");
+  const [registrationMode, setRegistrationMode] = useState<"INDIVIDUAL" | "TEAM" | "BOTH">("INDIVIDUAL");
+  const [minTeamSize, setMinTeamSize] = useState("2");
+  const [maxTeamSize, setMaxTeamSize] = useState("5");
   const [isLoading, setIsLoading] = useState(false);
   const [createdEvent, setCreatedEvent] = useState<any | null>(null);
   const [copiedPortal, setCopiedPortal] = useState(false);
@@ -72,6 +75,10 @@ export default function CreateEventPage() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    if ((registrationMode === "TEAM" || registrationMode === "BOTH") && Number(minTeamSize) > Number(maxTeamSize)) {
+      alert("Minimum team size cannot exceed maximum team size.");
+      return;
+    }
     setIsLoading(true);
 
     try {
@@ -84,6 +91,9 @@ export default function CreateEventPage() {
         registrationDeadline: new Date(registrationDeadline).toISOString(),
         expectedParticipants: parseInt(expectedParticipants, 10) || 500,
         totalRounds: parseInt(totalRounds, 10) || 3,
+        registrationMode,
+        minTeamSize: parseInt(minTeamSize, 10) || 1,
+        maxTeamSize: parseInt(maxTeamSize, 10) || 5,
       });
 
       setCurrentEvent(newEvent);
