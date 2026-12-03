@@ -494,6 +494,7 @@ def verify_team_roster_claim(
         entry.user_id = user.id
         entry.status = "VERIFIED"
         entry.claimed_at = now
+        db.flush()
         pending_count = db.query(ParticipantTeamRosterEntry).filter(
             ParticipantTeamRosterEntry.team_registration_id == team.id,
             ParticipantTeamRosterEntry.status == "PENDING",
