@@ -68,7 +68,8 @@ def map_event_to_response(event: Event, db: Session) -> EventResponse:
                 status=r.status,
                 startTime=r.start_time.isoformat() if r.start_time else "",
                 endTime=r.end_time.isoformat() if r.end_time else "",
-                qualifyingQuota=r.qualifying_quota,
+                # Legacy rows may contain NULL despite the model/schema default.
+                qualifyingQuota=(r.qualifying_quota if r.qualifying_quota is not None else 20),
                 criteria=crit_schemas,
             )
         )
@@ -111,9 +112,9 @@ def map_event_to_response(event: Event, db: Session) -> EventResponse:
         description=event.description,
         location=event.location,
         bannerUrl=event.banner_url,
-        startDate=event.start_date.isoformat() if event.start_date else "",
-        endDate=event.end_date.isoformat() if event.end_date else "",
-        registrationDeadline=event.registration_deadline.isoformat() if event.registration_deadline else "",
+        startDate=_as_utc_event_datetime(event.start_date).isoformat() if event.start_date else "",
+        endDate=_as_utc_event_datetime(event.end_date).isoformat() if event.end_date else "",
+        registrationDeadline=_as_utc_event_datetime(event.registration_deadline).isoformat() if event.registration_deadline else "",
         status=event.status,
         expectedParticipants=event.expected_participants,
         registeredTeamsCount=teams_count,
@@ -349,6 +350,13 @@ def create_event(
     return map_event_to_response(event, db)
 
 
+def _as_utc_event_datetime(value: datetime) -> datetime:
+    """Normalize event timestamps before comparing or persisting them."""
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 @router.put("/{event_id}", response_model=EventResponse)
 def update_event(
     event_id: str,
@@ -375,6 +383,40 @@ def update_event(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Event status cannot be changed through the general update endpoint. Use the dedicated lifecycle action.",
         )
+
+    # Validate the complete effective date set whenever any event-level date changes.
+    # The frontend submits ISO-8601 timestamps; naive timestamps are interpreted as UTC
+    # for compatibility with existing event records and the publish endpoint.
+    date_updates = (
+        payload.startDate is not None
+        or payload.endDate is not None
+        or payload.registrationDeadline is not None
+    )
+    if date_updates:
+        start_date = _as_utc_event_datetime(payload.startDate or event.start_date)
+        end_date = _as_utc_event_datetime(payload.endDate or event.end_date)
+        registration_deadline = _as_utc_event_datetime(
+            payload.registrationDeadline or event.registration_deadline
+        )
+
+        if end_date <= start_date:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="The event end date and time must be after the start date and time.",
+            )
+        if registration_deadline > start_date:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="The registration deadline must be on or before the event start.",
+            )
+
+        if payload.startDate is not None:
+            event.start_date = start_date
+        if payload.endDate is not None:
+            event.end_date = end_date
+        if payload.registrationDeadline is not None:
+            event.registration_deadline = registration_deadline
+
     if payload.expectedParticipants is not None:
         event.expected_participants = payload.expectedParticipants
     if payload.currentRound is not None:

@@ -37,8 +37,9 @@ type EventMember = {
 };
 
 type ApiFailure = {
-  kind: "unauthenticated" | "forbidden" | "not-found" | "unavailable" | "unknown";
+  kind: "unauthenticated" | "forbidden" | "not-found" | "unavailable" | "server" | "unknown";
   message: string;
+  hint?: string;
 };
 
 function classifyFailure(error: unknown): ApiFailure {
@@ -55,10 +56,13 @@ function classifyFailure(error: unknown): ApiFailure {
   if (status === 404 || /404|not found/i.test(message)) {
     return { kind: "not-found", message: "This event could not be found. Check the event link or return to your Events list." };
   }
-  if (/could not reach the API|network|failed to fetch|endpoint:/i.test(message)) {
-    return { kind: "unavailable", message: "The event service could not be reached. Check connectivity and the configured backend, then retry." };
+  if (/could not reach the API|network|failed to fetch|endpoint:|cors|tls/i.test(message)) {
+    return { kind: "unavailable", message: "The browser could not complete the request to the event service.", hint: "Possible causes include network connectivity, CORS, TLS, or backend availability. Retry and inspect the browser request if it continues." };
   }
-  return { kind: "unknown", message };
+  if (status && status >= 500) {
+    return { kind: "server", message: "The event service returned a server error.", hint: "The backend responded but could not complete this request. Try again later." };
+  }
+  return { kind: "unknown", message, hint: "Retry the request. If it persists, report this message and the time it occurred." };
 }
 
 function toPortalRoute(eventId: string): string {
@@ -69,10 +73,20 @@ function toEventLoginRoute(eventId: string): string {
 }
 
 
+function toLocalDateTimeInput(value: string): string {
+  const date = new Date(value);
+  if (Number.isNaN(date.getTime())) return "";
+  const localDate = new Date(date.getTime() - date.getTimezoneOffset() * 60_000);
+  return localDate.toISOString().slice(0, 16);
+}
+
 function EventSettingsForm({ event, onSaved }: { event: EventItem; onSaved: (event: EventItem) => void }) {
   const [name, setName] = useState(event.name);
   const [description, setDescription] = useState(event.description || "");
   const [location, setLocation] = useState(event.location || "");
+  const [startDate, setStartDate] = useState(() => toLocalDateTimeInput(event.startDate));
+  const [endDate, setEndDate] = useState(() => toLocalDateTimeInput(event.endDate));
+  const [registrationDeadline, setRegistrationDeadline] = useState(() => toLocalDateTimeInput(event.registrationDeadline));
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -80,16 +94,38 @@ function EventSettingsForm({ event, onSaved }: { event: EventItem; onSaved: (eve
     setName(event.name);
     setDescription(event.description || "");
     setLocation(event.location || "");
-  }, [event.id, event.name, event.description, event.location]);
+    setStartDate(toLocalDateTimeInput(event.startDate));
+    setEndDate(toLocalDateTimeInput(event.endDate));
+    setRegistrationDeadline(toLocalDateTimeInput(event.registrationDeadline));
+  }, [event.id, event.name, event.description, event.location, event.startDate, event.endDate, event.registrationDeadline]);
   const save = async (formEvent: React.FormEvent<HTMLFormElement>) => {
     formEvent.preventDefault();
     setBusy(true); setError(""); setNotice("");
     try {
-      const updated = await eventsApi.update(event.id, { name, description, location });
+      const start = new Date(startDate);
+      const end = new Date(endDate);
+      const deadline = new Date(registrationDeadline);
+      if ([start, end, deadline].some((date) => Number.isNaN(date.getTime()))) {
+        throw new Error("Enter valid start, end, and registration deadline dates.");
+      }
+      if (end <= start) {
+        throw new Error("The event end date and time must be after the start.");
+      }
+      if (deadline > start) {
+        throw new Error("The registration deadline must be on or before the event start.");
+      }
+      const updated = await eventsApi.update(event.id, {
+        name,
+        description,
+        location,
+        startDate: start.toISOString(),
+        endDate: end.toISOString(),
+        registrationDeadline: deadline.toISOString(),
+      });
       onSaved(updated);
-      setNotice("Event settings saved to the backend.");
+      setNotice("Event settings and dates saved to the backend.");
     } catch (saveError) {
-      setError(classifyFailure(saveError).message);
+      setError(saveError instanceof Error ? saveError.message : classifyFailure(saveError).message);
     } finally {
       setBusy(false);
     }
@@ -101,7 +137,12 @@ function EventSettingsForm({ event, onSaved }: { event: EventItem; onSaved: (eve
       <Input label="Event name" value={name} onChange={(event) => setName(event.target.value)} required />
       <Textarea label="Description" value={description} onChange={(event) => setDescription(event.target.value)} />
       <Input label="Location" value={location} onChange={(event) => setLocation(event.target.value)} />
-      <div className="rounded-xl border border-amber-500/20 bg-amber-500/5 p-3 text-xs text-amber-200">Only fields supported by the backend update endpoint can be saved. Branding, access flags, and other settings remain unavailable until their write APIs exist.</div>
+      <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <Input label="Event start date & time" type="datetime-local" value={startDate} onChange={(event) => setStartDate(event.target.value)} required />
+        <Input label="Event end date & time" type="datetime-local" value={endDate} min={startDate || undefined} onChange={(event) => setEndDate(event.target.value)} required />
+        <Input label="Registration deadline" type="datetime-local" value={registrationDeadline} max={startDate || undefined} onChange={(event) => setRegistrationDeadline(event.target.value)} required />
+      </div>
+      <p className="text-xs text-slate-400">Dates are shown in your browser’s local time zone and saved as timezone-aware timestamps. Changing event dates does not automatically move existing round or time-slot schedules.</p>
       <Button type="submit" variant="primary" disabled={busy}>{busy ? "Saving…" : "Save event settings"}</Button>
     </form>
   );
@@ -234,10 +275,11 @@ export default function StaticEventDetailPage() {
     const failure = error ?? { kind: "not-found" as const, message: "This event could not be loaded." };
     return (
       <div className="mx-auto max-w-2xl space-y-4 rounded-2xl border border-slate-800 bg-slate-900/70 p-6">
-        <h2 className="font-mono text-lg font-bold text-white">{failure.kind === "unauthenticated" ? "Sign-in required" : failure.kind === "forbidden" ? "Access denied" : failure.kind === "not-found" ? "Event not found" : "Unable to open event hub"}</h2>
+        <h2 className="font-mono text-lg font-bold text-white">{failure.kind === "unauthenticated" ? "Sign-in required" : failure.kind === "forbidden" ? "Access denied" : failure.kind === "not-found" ? "Event not found" : failure.kind === "unavailable" ? "Connection problem" : failure.kind === "server" ? "Event service error" : "Unable to open event hub"}</h2>
         <p role="alert" className="text-sm text-slate-300">{failure.message}</p>
+        {failure.hint && <p className="text-sm text-slate-400">{failure.hint}</p>}
         <div className="flex flex-wrap gap-2">
-          {failure.kind === "unauthenticated" && <Button variant="primary" onClick={() => router.push(`/events/login?eventId=${encodeURIComponent(eventId)}`)}>Sign in</Button>}
+          {failure.kind === "unauthenticated" && <Button variant="primary" onClick={() => router.push("/login")}>Admin sign in</Button>}
           <Button variant="outline" onClick={() => void loadEvent()}>Retry</Button>
           <Button variant="outline" onClick={() => router.push("/events")}>Back to Events</Button>
         </div>
