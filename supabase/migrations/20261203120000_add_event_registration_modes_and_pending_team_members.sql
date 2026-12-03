@@ -7,7 +7,7 @@ ALTER TABLE public.events
 
 -- PostgreSQL does not support ADD CONSTRAINT IF NOT EXISTS. Guard each
 -- constraint explicitly so a partially retried deployment remains safe.
-DO $$
+DO $migration$
 BEGIN
   IF NOT EXISTS (
     SELECT 1
@@ -35,7 +35,7 @@ BEGIN
       );
   END IF;
 END;
-$;
+$migration$;
 
 ALTER TABLE public.team_members
   ADD COLUMN IF NOT EXISTS user_id varchar(64) NULL
