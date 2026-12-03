@@ -96,3 +96,13 @@ ALTER TABLE public.participant_team_registrations ENABLE ROW LEVEL SECURITY;
 ALTER TABLE public.participant_team_roster_entries ENABLE ROW LEVEL SECURITY;
 REVOKE ALL PRIVILEGES ON TABLE public.participant_team_registrations FROM anon, authenticated;
 REVOKE ALL PRIVILEGES ON TABLE public.participant_team_roster_entries FROM anon, authenticated;
+
+-- Reuse the OTP challenge store for member claims, with a distinct purpose and
+-- a direct reference to the exact pending roster slot being claimed.
+ALTER TABLE public.participant_registration_challenges
+  ADD COLUMN IF NOT EXISTS purpose varchar(32) NOT NULL DEFAULT 'REGISTRATION',
+  ADD COLUMN IF NOT EXISTS roster_entry_id varchar(64) NULL
+    REFERENCES public.participant_team_roster_entries(id) ON DELETE CASCADE;
+
+CREATE INDEX IF NOT EXISTS participant_reg_claim_lookup_idx
+  ON public.participant_registration_challenges(purpose, roster_entry_id, created_at DESC);
