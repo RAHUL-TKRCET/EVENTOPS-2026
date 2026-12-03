@@ -37,22 +37,7 @@ BEGIN
 END;
 $migration$;
 
-ALTER TABLE public.team_members
-  ADD COLUMN IF NOT EXISTS user_id varchar(64) NULL
-    REFERENCES public.users(id) ON DELETE SET NULL,
-  ADD COLUMN IF NOT EXISTS status varchar(32) NOT NULL DEFAULT 'PENDING';
-
-CREATE INDEX IF NOT EXISTS ix_team_members_user_id
-  ON public.team_members(user_id);
-CREATE INDEX IF NOT EXISTS ix_team_members_status
-  ON public.team_members(status);
-
--- Existing team roster rows are not proof of account ownership. Keep them pending
--- until their own email-claim/verification flow is implemented and completed.
-UPDATE public.team_members
-SET status = 'PENDING'
-WHERE user_id IS NULL;
-
+-- The existing operational team_members table is intentionally unchanged.
 -- Persist proof of email ownership after the participant OTP succeeds.
 ALTER TABLE public.users
   ADD COLUMN IF NOT EXISTS email_verified_at timestamptz NULL;
