@@ -17,6 +17,7 @@ from app.core.database import Base, get_db
 from app.core.security import get_password_hash
 from app.models.entities import Event, EventMember, Organization, ParticipantRegistrationChallenge, ParticipantTeamRegistration, ParticipantTeamRosterEntry, Team, User
 import app.api.v1.auth as auth_module
+import app.api.v1.teams as teams_module
 
 
 @pytest.fixture
@@ -35,6 +36,8 @@ def registration_env(monkeypatch):
     app.dependency_overrides[get_db] = override_get_db
     sent = {"codes": [], "credentials": []}
     monkeypatch.setattr(auth_module, "send_participant_registration_otp",
+                        lambda email, name, code, event_name, event_id, expires: sent["codes"].append(code))
+    monkeypatch.setattr(teams_module, "send_participant_registration_otp",
                         lambda email, name, code, event_name, event_id, expires: sent["codes"].append(code))
     monkeypatch.setattr(auth_module, "send_participant_credentials",
                         lambda *args: sent["credentials"].append(args))
@@ -481,4 +484,55 @@ def test_roster_claim_code_cannot_be_used_for_another_roster_entry(registration_
         assert db.query(EventMember).filter(EventMember.email == "member.a@example.com").count() == 0
     finally:
         db.close()
+
+def test_participant_team_progress_is_scoped_and_hides_other_member_emails(registration_env):
+    client, Session, engine, sent = registration_env
+    seed_event(Session)
+    db = Session()
+    try:
+        event = db.query(Event).filter_by(id="evt-otp").one()
+        event.registration_mode = "TEAM"
+        event.min_team_size = 2
+        event.max_team_size = 3
+        db.commit()
+    finally:
+        db.close()
+
+    challenge = start(client, "progress.captain@example.com")
+    assert verify(client, challenge, "progress.captain@example.com", sent["codes"][-1]).status_code == 200
+    password = sent["credentials"][-1][3]
+    login = client.post("/api/v1/auth/login", json={
+        "email": "progress.captain@example.com", "password": password, "role": "PARTICIPANT",
+    })
+    assert login.status_code == 200, login.text
+    token = login.json()["accessToken"]
+
+    created = client.post("/api/v1/teams/registration", headers={
+        "Authorization": f"Bearer {token}",
+    }, json={
+        "eventId": "evt-otp",
+        "name": "Progress Visibility Team",
+        "members": [{"name": "Pending Teammate", "email": "private.member@example.com"}],
+    })
+    assert created.status_code == 201, created.text
+
+    response = client.get("/api/v1/teams/registration/me", headers={
+        "Authorization": f"Bearer {token}",
+    })
+    assert response.status_code == 200, response.text
+    teams = response.json()
+    assert len(teams) == 1
+    team = teams[0]
+    assert team["id"] == created.json()["id"]
+    assert team["isCaptain"] is True
+    assert team["totalMembers"] == 2
+    assert team["verifiedMembers"] == 1
+    assert team["pendingMembers"] == 1
+    assert [row["status"] for row in team["roster"]] == ["VERIFIED", "PENDING"]
+    assert all("email" not in row for row in team["roster"])
+
+    forbidden = client.get("/api/v1/teams/registration/event/evt-otp", headers={
+        "Authorization": f"Bearer {token}",
+    })
+    assert forbidden.status_code == 403
 
