@@ -104,6 +104,8 @@ export type EventType =
   | "Community Event"
   | "Custom Event";
 
+export type RegistrationMode = "INDIVIDUAL" | "TEAM" | "BOTH";
+
 export type EventStatus = "DRAFT" | "PUBLISHED" | "UPCOMING" | "LIVE" | "PAUSED" | "COMPLETED" | "ARCHIVED";
 
 export interface RoundCriteria {
@@ -159,6 +161,9 @@ export interface EventItem {
   registeredTeamsCount: number;
   currentRound: number;
   totalRounds: number;
+  registrationMode: RegistrationMode;
+  minTeamSize: number;
+  maxTeamSize: number;
   venuesCount: number;
   judgesCount: number;
   bannerUrl?: string;
